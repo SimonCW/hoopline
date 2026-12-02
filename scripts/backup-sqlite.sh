@@ -19,7 +19,7 @@ mkdir -p "$BACKUP_DIR"
 timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
 backup_path="$BACKUP_DIR/hoopline-$timestamp.db"
 
-# The online backup API is safe while the app writes in WAL mode.
+# The online backup API takes a consistent copy while the app runs.
 sqlite3 "$DB_PATH" ".backup '$backup_path'"
 
 find "$BACKUP_DIR" -type f -name "hoopline-*.db" -mtime +"$RETENTION_DAYS" -delete

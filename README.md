@@ -301,7 +301,7 @@ The included `Dockerfile` is production-ready for persistent SQLite at `/data/ho
 
 ## SQLite backup strategy
 
-The app opens file databases in WAL mode. The data volume therefore also contains `hoopline.db-wal` and `hoopline.db-shm` next to `hoopline.db`. Recent commits can be in the `-wal` file, so a plain `cp` of `hoopline.db` is not a complete backup.
+Hoopline leaves the journal mode unchanged. New file databases use SQLite's default rollback journal (`DELETE`). An existing database set to WAL stays in WAL mode. Use the backup script rather than copying a live database file.
 
 The backup script uses `sqlite3 .backup`. This is safe while the app runs. The script requires `sqlite3` and exits with status 1 if it is missing. The Docker image includes `sqlite3` and the script at `/app/scripts/backup-sqlite.sh`.
 
@@ -320,11 +320,10 @@ Recommended cron (every 6 hours):
 To restore a backup:
 
 1. Stop the app.
-2. Delete `hoopline.db-wal` and `hoopline.db-shm`. They belong to the old database.
+2. Move the old database and any `-journal`, `-wal`, or `-shm` files together to a separate directory.
 3. Copy the backup to `hoopline.db`.
 4. Start the app.
 
 ```sh
-rm -f /data/hoopline.db-wal /data/hoopline.db-shm
 cp /data/backups/hoopline-<timestamp>.db /data/hoopline.db
 ```
