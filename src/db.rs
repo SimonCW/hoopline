@@ -2,14 +2,16 @@ use std::{str::FromStr, time::Duration};
 
 use chrono::{DateTime, Datelike, Days, NaiveDate, NaiveTime, SecondsFormat, TimeZone, Utc};
 use chrono_tz::Europe::Berlin;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow};
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow, SqliteSynchronous,
+};
 use sqlx::{Row, SqlitePool};
 
 use crate::{
     activity::{ActivityKind, BookingActivity, record_booking_at},
     error::{AppError, Problem},
     i18n::Locale,
-    models::{Slot, UserIdentity},
+    models::{RosterEntry, Slot, UserIdentity},
 };
 
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
@@ -274,7 +276,11 @@ pub async fn init_pool(database_url: &str) -> Result<SqlitePool, sqlx::Error> {
         .foreign_keys(true)
         .busy_timeout(Duration::from_secs(5));
     if database_url != "sqlite::memory:" {
-        connect_options = connect_options.create_if_missing(true);
+        // WAL lets readers continue while a booking transaction writes.
+        connect_options = connect_options
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal);
     }
 
     let mut pool_options = SqlitePoolOptions::new().max_connections(max_connections);
@@ -656,6 +662,7 @@ pub async fn find_slot(pool: &SqlitePool, slot_id: i64) -> Result<Option<Slot>, 
 }
 
 /// Signs up a user to either player list or waitlist for a slot.
+/// Used by integration tests.
 ///
 /// # Errors
 ///
@@ -1002,6 +1009,7 @@ async fn enqueue_promotion(
 }
 
 /// Promotes a waitlisted user into the player list.
+/// Used by integration tests.
 ///
 /// # Errors
 ///
@@ -1181,11 +1189,17 @@ fn slots_from_rows(rows: Vec<SqliteRow>) -> Result<Vec<Slot>, sqlx::Error> {
             if let Some(finished) = current_slot.take() {
                 slots.push(finished);
             }
+            let datetime: String = row.get("datetime");
+            // Parse once. An invalid time stays `None` and counts as started.
+            let starts_at = DateTime::parse_from_rfc3339(&datetime)
+                .ok()
+                .map(|time| time.with_timezone(&Utc));
             current_slot = Some(Slot {
                 id: slot_id,
                 revision: row.get("revision"),
                 is_override: row.get::<i64, _>("is_override") != 0,
-                datetime: row.get("datetime"),
+                datetime,
+                starts_at,
                 venue: row.get("venue"),
                 map_url: row.get("map_url"),
                 max_players: usize::try_from(row.try_get::<i64, _>("max_players")?)
@@ -1193,9 +1207,7 @@ fn slots_from_rows(rows: Vec<SqliteRow>) -> Result<Vec<Slot>, sqlx::Error> {
                 max_waitlist: usize::try_from(row.try_get::<i64, _>("max_waitlist")?)
                     .map_err(|error| sqlx::Error::Decode(Box::new(error)))?,
                 players: Vec::new(),
-                player_user_ids: Vec::new(),
                 waitlist: Vec::new(),
-                waitlist_user_ids: Vec::new(),
             });
         }
 
@@ -1204,12 +1216,11 @@ fn slots_from_rows(rows: Vec<SqliteRow>) -> Result<Vec<Slot>, sqlx::Error> {
             let is_waitlist: i64 = row.get("is_waitlist");
             let user_id: i64 = row.get("user_id");
             if let Some(slot) = current_slot.as_mut() {
+                let entry = RosterEntry { user_id, name };
                 if is_waitlist == 1 {
-                    slot.waitlist.push(name);
-                    slot.waitlist_user_ids.push(user_id);
+                    slot.waitlist.push(entry);
                 } else {
-                    slot.players.push(name);
-                    slot.player_user_ids.push(user_id);
+                    slot.players.push(entry);
                 }
             }
         }
@@ -1228,7 +1239,7 @@ fn slots_from_rows(rows: Vec<SqliteRow>) -> Result<Vec<Slot>, sqlx::Error> {
 ///
 /// Returns an error when user querying or row decoding fails.
 pub async fn list_users(pool: &SqlitePool) -> Result<Vec<UserIdentity>, sqlx::Error> {
-    let rows = sqlx::query("SELECT id, name, is_admin FROM users ORDER BY name ASC")
+    let rows = sqlx::query("SELECT id, name FROM users ORDER BY name ASC")
         .fetch_all(pool)
         .await?;
 
@@ -1237,7 +1248,7 @@ pub async fn list_users(pool: &SqlitePool) -> Result<Vec<UserIdentity>, sqlx::Er
             Ok(UserIdentity {
                 id: row.try_get("id")?,
                 name: row.try_get("name")?,
-                is_admin: row.try_get::<i64, _>("is_admin")? == 1,
+                has_admin_session: false,
             })
         })
         .collect()
@@ -1252,7 +1263,7 @@ pub async fn find_user_by_id(
     pool: &SqlitePool,
     user_id: i64,
 ) -> Result<Option<UserIdentity>, sqlx::Error> {
-    let row = sqlx::query("SELECT id, name, is_admin FROM users WHERE id = ?")
+    let row = sqlx::query("SELECT id, name FROM users WHERE id = ?")
         .bind(user_id)
         .fetch_optional(pool)
         .await?;
@@ -1261,13 +1272,14 @@ pub async fn find_user_by_id(
         Ok(UserIdentity {
             id: record.try_get("id")?,
             name: record.try_get("name")?,
-            is_admin: record.try_get::<i64, _>("is_admin")? == 1,
+            has_admin_session: false,
         })
     })
     .transpose()
 }
 
 /// Finds a user by display name.
+/// Used by integration tests.
 ///
 /// # Errors
 ///
@@ -1276,24 +1288,24 @@ pub async fn find_user_by_name(
     pool: &SqlitePool,
     name: &str,
 ) -> Result<Option<UserIdentity>, sqlx::Error> {
-    let row = sqlx::query(
-        "SELECT id, name, is_admin FROM users WHERE name = ? COLLATE NOCASE ORDER BY id LIMIT 1",
-    )
-    .bind(name)
-    .fetch_optional(pool)
-    .await?;
+    let row =
+        sqlx::query("SELECT id, name FROM users WHERE name = ? COLLATE NOCASE ORDER BY id LIMIT 1")
+            .bind(name)
+            .fetch_optional(pool)
+            .await?;
 
     row.map(|record| {
         Ok(UserIdentity {
             id: record.try_get("id")?,
             name: record.try_get("name")?,
-            is_admin: record.try_get::<i64, _>("is_admin")? == 1,
+            has_admin_session: false,
         })
     })
     .transpose()
 }
 
 /// Creates a user with the provided display name.
+/// Used by integration tests.
 ///
 /// # Errors
 ///
@@ -1305,7 +1317,7 @@ pub async fn create_user(pool: &SqlitePool, name: &str) -> Result<UserIdentity, 
         .execute(pool)
         .await?;
 
-    let row = sqlx::query("SELECT id, name, is_admin FROM users WHERE name = ?")
+    let row = sqlx::query("SELECT id, name FROM users WHERE name = ?")
         .bind(name)
         .fetch_one(pool)
         .await?;
@@ -1313,7 +1325,7 @@ pub async fn create_user(pool: &SqlitePool, name: &str) -> Result<UserIdentity, 
     Ok(UserIdentity {
         id: row.try_get("id")?,
         name: row.try_get("name")?,
-        is_admin: row.try_get::<i64, _>("is_admin")? == 1,
+        has_admin_session: false,
     })
 }
 
@@ -1575,6 +1587,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn file_database_uses_wal_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}", dir.path().join("wal.db").display());
+        let pool = init_pool(&url).await.unwrap();
+        let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(mode, "wal");
+        let synchronous: i64 = sqlx::query_scalar("PRAGMA synchronous")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(synchronous, 1, "NORMAL");
+    }
+
+    #[tokio::test]
+    async fn memory_database_keeps_memory_journal() {
+        let pool = init_pool("sqlite::memory:").await.unwrap();
+        let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(mode, "memory");
+    }
+
+    #[tokio::test]
     async fn file_preview_refills_after_restart() {
         let dir = tempfile::tempdir().unwrap();
         let url = format!("sqlite://{}", dir.path().join("preview.db").display());
@@ -1794,11 +1833,7 @@ mod tests {
             0
         );
         let slots = super::list_slots_at(&pool, now).await.unwrap();
-        assert!(
-            slots
-                .iter()
-                .all(|slot| chrono::DateTime::parse_from_rfc3339(&slot.datetime).unwrap() > now)
-        );
+        assert!(slots.iter().all(|slot| slot.starts_at.unwrap() > now));
     }
 
     #[tokio::test]

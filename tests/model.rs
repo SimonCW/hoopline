@@ -239,17 +239,17 @@ async fn execute(pool: &SqlitePool, step: Step, revision: i64) -> Outcome {
 
 async fn check_roster(pool: &SqlitePool, model: &Model, context: &str) {
     let slot = db::find_slot(pool, SLOT_ID).await.unwrap().unwrap();
-    assert_eq!(slot.player_user_ids, model.players, "{context}");
-    assert_eq!(slot.waitlist_user_ids, model.waitlist, "{context}");
+    assert_eq!(slot.player_ids(), model.players, "{context}");
+    assert_eq!(slot.waitlist_ids(), model.waitlist, "{context}");
     assert_eq!(slot.revision, model.revision, "{context}");
     assert_eq!(slot.max_players, model.max_players, "{context}");
     assert_eq!(slot.max_waitlist, model.max_waitlist, "{context}");
     assert!(slot.players.len() <= slot.max_players, "{context}");
     assert!(slot.waitlist.len() <= slot.max_waitlist, "{context}");
     let unique: HashSet<_> = slot
-        .player_user_ids
-        .iter()
-        .chain(&slot.waitlist_user_ids)
+        .player_ids()
+        .into_iter()
+        .chain(slot.waitlist_ids())
         .collect();
     assert_eq!(
         unique.len(),

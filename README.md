@@ -244,6 +244,8 @@ HTMX sends the rendered member ID in `X-Hoopline-User`. The extractor checks thi
 `robots.txt` asks search engines not to index the site. It does not prevent access.
 Anyone can select a player name; this is not authentication and does not prevent impersonation.
 
+The sign-in page sends all member names to every visitor, so the name search works without a server round trip. This is a deliberate choice for a small group. Anyone with the URL can read the member list.
+
 The app limits POST requests per connection IP: admin login allows 5 per minute and
 20 per hour; player selection allows 5 per minute and 10 per hour; sign-up and
 cancellation share a limit of 10 per minute and 20 per hour. A rejected request returns HTTP 429. Limits are held in
@@ -299,6 +301,10 @@ The included `Dockerfile` is production-ready for persistent SQLite at `/data/ho
 
 ## SQLite backup strategy
 
+The app opens file databases in WAL mode. The data volume therefore also contains `hoopline.db-wal` and `hoopline.db-shm` next to `hoopline.db`. Recent commits can be in the `-wal` file, so a plain `cp` of `hoopline.db` is not a complete backup.
+
+The backup script uses `sqlite3 .backup`. This is safe while the app runs. The script requires `sqlite3` and exits with status 1 if it is missing. The Docker image includes `sqlite3` and the script at `/app/scripts/backup-sqlite.sh`.
+
 Use the included script to write timestamped backups and prune old ones:
 
 ```sh
@@ -311,8 +317,14 @@ Recommended cron (every 6 hours):
 0 */6 * * * /app/scripts/backup-sqlite.sh /data/hoopline.db /data/backups
 ```
 
-Restore example:
+To restore a backup:
+
+1. Stop the app.
+2. Delete `hoopline.db-wal` and `hoopline.db-shm`. They belong to the old database.
+3. Copy the backup to `hoopline.db`.
+4. Start the app.
 
 ```sh
+rm -f /data/hoopline.db-wal /data/hoopline.db-shm
 cp /data/backups/hoopline-<timestamp>.db /data/hoopline.db
 ```

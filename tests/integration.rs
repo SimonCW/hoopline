@@ -63,8 +63,8 @@ async fn browser_language_respects_quality_and_cookie() {
 async fn language_form_redirects_only_to_safe_app_pages() {
     let app = app_with_pool(test_pool().await);
     for (target, expected) in [
-        ("/slots?mode=admin", "/slots?mode=admin"),
-        ("/slots?mode=admin#slot-23", "/slots?mode=admin#slot-23"),
+        ("/slots?page=2", "/slots?page=2"),
+        ("/slots?page=2#slot-23", "/slots?page=2#slot-23"),
         ("/admin/slots/1/edit", "/admin/slots/1/edit"),
         ("https://example.com/slots", "/"),
         ("//example.com/slots", "/"),
@@ -142,7 +142,7 @@ async fn robots_discourages_indexing() {
 }
 
 #[tokio::test]
-async fn pwa_resources_are_local_and_not_cached() {
+async fn pwa_resources_are_local_with_expected_cache_rules() {
     let app = app_with_pool_and_brand(test_pool().await, Brand::Slomos);
     for (path, content_type) in [
         ("/manifest.webmanifest", "application/manifest+json"),
@@ -174,7 +174,16 @@ async fn pwa_resources_are_local_and_not_cached() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK, "{path}");
         assert_eq!(response.headers()[header::CONTENT_TYPE], content_type);
-        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let cache_control = match path {
+            "/manifest.webmanifest" | "/sw.js" => "no-store",
+            "/assets/pwa.js" => "public, max-age=31536000, immutable",
+            _ => "public, max-age=86400",
+        };
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            cache_control,
+            "{path}"
+        );
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         assert!(!bytes.is_empty(), "{path}");
         if content_type == "image/png" {
@@ -698,21 +707,17 @@ async fn booking_mutations_increment_revision_once_and_failures_do_not() {
 }
 
 #[tokio::test]
-async fn admin_mode_is_explicit_and_requires_admin_identity() {
+async fn admin_mode_requires_admin_session() {
     let pool = test_pool().await;
     for (cookie, uri, expected) in [
         ("user_id=1", "/slots", false),
+        ("user_id=1; admin_session=test-session", "/slots", true),
         (
             "user_id=1; admin_session=test-session",
-            "/slots?mode=admin",
+            "/slots/fragment",
             true,
         ),
-        (
-            "user_id=1; admin_session=test-session",
-            "/slots/fragment?mode=admin",
-            true,
-        ),
-        ("user_id=2", "/slots?mode=admin", false),
+        ("user_id=2", "/slots", false),
     ] {
         let response = app_with_pool(pool.clone())
             .oneshot(
@@ -902,7 +907,7 @@ async fn admin_can_append_members_and_reorder_waitlist_with_revision_checks() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
-    assert_eq!(slot.waitlist_user_ids, vec![8, 7]);
+    assert_eq!(slot.waitlist_ids(), vec![8, 7]);
     assert_eq!(slot.revision, 3);
     let response = app
         .oneshot(post(
@@ -943,8 +948,8 @@ async fn stale_admin_remove_and_promote_leave_bookings_unchanged() {
         assert_eq!(response.status(), StatusCode::CONFLICT);
     }
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
-    assert!(slot.player_user_ids.contains(&2));
-    assert_eq!(slot.waitlist_user_ids, vec![7]);
+    assert!(slot.player_ids().contains(&2));
+    assert_eq!(slot.waitlist_ids(), vec![7]);
     assert_eq!(slot.revision, 1);
 }
 
@@ -980,9 +985,9 @@ async fn admin_roster_actions_work_after_a_game_starts() {
         assert_eq!(response.status(), StatusCode::OK, "{uri}");
     }
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
-    assert!(!slot.player_user_ids.contains(&2));
-    assert!(slot.player_user_ids.contains(&8));
-    assert!(slot.player_user_ids.contains(&7));
+    assert!(!slot.player_ids().contains(&2));
+    assert!(slot.player_ids().contains(&8));
+    assert!(slot.player_ids().contains(&7));
     assert_eq!(slot.revision, 5);
 }
 

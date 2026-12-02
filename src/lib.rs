@@ -1,5 +1,6 @@
 mod activity;
 mod admin_schedule;
+mod assets;
 mod brand;
 mod clock;
 pub mod db;
@@ -26,8 +27,8 @@ use askama::Template;
 use axum::{
     Extension, Form, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, Query, State},
-    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
+    extract::{DefaultBodyLimit, Path, State},
+    http::{HeaderMap, HeaderName, HeaderValue, header},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
 };
@@ -140,18 +141,6 @@ fn validate_map_url(value: Option<&str>) -> Result<Option<String>, AppError> {
         return Err(AppError::BadRequest(Problem::BadMapLink));
     }
     Ok(Some(value.into()))
-}
-
-#[derive(Default, Deserialize)]
-struct ViewQuery {
-    mode: Option<String>,
-}
-
-impl ViewQuery {
-    fn admin_mode(&self, is_admin: bool) -> bool {
-        let _ = &self.mode;
-        is_admin
-    }
 }
 
 #[derive(Template)]
@@ -294,31 +283,7 @@ fn app_with_push_config(pool: SqlitePool, push_config: push::Config, brand: Bran
         .route("/push/test", post(push::send_test))
         .route("/manifest.webmanifest", get(manifest))
         .route("/sw.js", get(service_worker))
-        .route("/assets/pwa.js", get(pwa_js))
-        .merge(favicon_routes(brand))
-        .route("/assets/app.css", get(app_css))
-        .route("/assets/app.js", get(app_js))
-        .route("/assets/htmx.min.js", get(htmx_js))
-        .route("/assets/name-search.js", get(name_search_js))
-        .route("/assets/wallpaper/rockets.webp", get(rockets_wallpaper))
-        .route("/assets/wallpaper/bulls.webp", get(bulls_wallpaper))
-        .route("/assets/wallpaper/germany.webp", get(germany_wallpaper))
-        .route(
-            "/assets/wallpaper/dirk_nowitzki_2011_retro.webp",
-            get(dirk_wallpaper),
-        )
-        .route(
-            "/assets/wallpaper/larry_bird_dark_graphic_novel.webp",
-            get(bird_wallpaper),
-        )
-        .route(
-            "/assets/wallpaper/alba_berlin_2026_yellow_blue.webp",
-            get(alba_wallpaper),
-        )
-        .route(
-            "/assets/wallpaper/knicks_2026_champions.webp",
-            get(knicks_wallpaper),
-        )
+        .merge(assets::routes(brand))
         .with_state(pool)
         .layer(Extension(push_config))
         .layer(axum::middleware::from_fn_with_state(
@@ -327,45 +292,8 @@ fn app_with_push_config(pool: SqlitePool, push_config: push::Config, brand: Bran
         ))
         .layer(axum::middleware::from_fn(error::localize_response))
         .layer(Extension(brand))
-        .layer(axum::middleware::map_response(
-            |mut response: Response| async move {
-                response
-                    .headers_mut()
-                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-                response
-            },
-        ))
+        .layer(axum::middleware::from_fn(assets::set_cache_control))
         .layer(TraceLayer::new_for_http())
-}
-
-fn favicon_routes(brand: Brand) -> Router<SqlitePool> {
-    let routes = Router::new()
-        .route("/assets/icon-192.png", get(icon_192))
-        .route("/assets/icon-512.png", get(icon_512))
-        .route("/assets/apple-touch-icon.png", get(apple_touch_icon));
-    if !brand.is_slomos() {
-        return routes.route("/favicon.ico", get(|| async { StatusCode::NO_CONTENT }));
-    }
-    routes
-        .route("/favicon.ico", get(favicon_ico))
-        .route("/assets/img/slomos-logo.svg", get(slomos_logo))
-        .route("/assets/img/favicons/favicon.svg", get(favicon_svg))
-        .route(
-            "/assets/img/favicons/apple-touch-icon.png",
-            get(apple_touch_icon),
-        )
-        .route(
-            "/assets/img/favicons/manifest-icon-192.maskable.png",
-            get(icon_192),
-        )
-        .route(
-            "/assets/img/favicons/manifest-icon-512.maskable.png",
-            get(icon_512),
-        )
-        .route(
-            "/assets/img/favicons/manifest-icon-maskable.png",
-            get(maskable_icon),
-        )
 }
 
 async fn admin_edit_game_page(
@@ -376,7 +304,7 @@ async fn admin_edit_game_page(
 ) -> Result<Html<String>, AppError> {
     let user = current_user_from_headers(&pool, &headers)
         .await?
-        .filter(|user| user.is_admin)
+        .filter(|user| user.has_admin_session)
         .ok_or(AppError::Forbidden(Problem::AdminRequired))?;
     let slot = find_slot(&pool, slot_id)
         .await?
@@ -396,11 +324,10 @@ async fn admin_edit_game_page(
 async fn admin_edit_game(
     State(pool): State<SqlitePool>,
     Path(slot_id): Path<i64>,
-    current_user: AdminIdentity,
+    _admin: AdminIdentity,
     headers: HeaderMap,
     Form(form): Form<GameEditForm>,
 ) -> Result<Response, AppError> {
-    let _ = current_user;
     let local =
         NaiveDateTime::parse_from_str(&format!("{} {}", form.date, form.time), "%Y-%m-%d %H:%M")
             .map_err(|_| AppError::BadRequest(Problem::BadGameTime))?;
@@ -433,14 +360,13 @@ async fn admin_edit_game(
         },
     )
     .await?;
-    Ok(identity_redirect(&headers, "/slots?mode=admin"))
+    Ok(identity_redirect(&headers, "/slots"))
 }
 
 async fn index(
     State(pool): State<SqlitePool>,
     lang: Language,
     Extension(push_config): Extension<push::Config>,
-    Query(view): Query<ViewQuery>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let Some(current_user) = current_user_from_headers(&pool, &headers).await? else {
@@ -451,7 +377,7 @@ async fn index(
         return Ok(Html(welcome.render()?).into_response());
     };
     let current_user_id = Some(current_user.id);
-    let current_user_is_admin = current_user.is_admin;
+    let current_user_is_admin = current_user.has_admin_session;
     if let Err(error) = themes::process_started_games(&pool, clock::now()).await {
         eprintln!("theme progress failed; showing saved awards: {error}");
     }
@@ -463,12 +389,12 @@ async fn index(
         identity_refresh_html: String::new(),
         current_user_id,
         current_user_is_admin,
-        admin_mode: view.admin_mode(current_user_is_admin),
+        admin_mode: current_user_is_admin,
         push_state: push::device_state(&pool, &push_config, &headers, current_user_id)
             .await
             .unwrap_or("unavailable"),
         generation_feedback: String::new(),
-        users: if view.admin_mode(current_user_is_admin) {
+        users: if current_user_is_admin {
             list_users(&pool).await?
         } else {
             Vec::new()
@@ -486,7 +412,6 @@ async fn slots_fragment(
     State(pool): State<SqlitePool>,
     lang: Language,
     Extension(push_config): Extension<push::Config>,
-    Query(view): Query<ViewQuery>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let current_user = current_user_from_headers(&pool, &headers).await?;
@@ -499,7 +424,9 @@ async fn slots_fragment(
     {
         return Ok(identity_redirect(&headers, "/slots"));
     }
-    let current_user_is_admin = current_user.as_ref().is_some_and(|user| user.is_admin);
+    let current_user_is_admin = current_user
+        .as_ref()
+        .is_some_and(|user| user.has_admin_session);
     let template = SlotsContentTemplate {
         identity_refresh_html: render_user_selector(
             &pool,
@@ -511,12 +438,12 @@ async fn slots_fragment(
         lang,
         current_user_id,
         current_user_is_admin,
-        admin_mode: view.admin_mode(current_user_is_admin),
+        admin_mode: current_user_is_admin,
         push_state: push::device_state(&pool, &push_config, &headers, current_user_id)
             .await
             .unwrap_or("unavailable"),
         generation_feedback: String::new(),
-        users: if view.admin_mode(current_user_is_admin) {
+        users: if current_user_is_admin {
             list_users(&pool).await?
         } else {
             Vec::new()
@@ -530,7 +457,6 @@ async fn signup_slot(
     State(pool): State<SqlitePool>,
     Extension(push_config): Extension<push::Config>,
     Path(slot_id): Path<i64>,
-    Query(view): Query<ViewQuery>,
     current_user: BookingIdentity,
     (lang, headers): (Language, HeaderMap),
     body: Bytes,
@@ -601,9 +527,9 @@ async fn signup_slot(
         lang,
         slot,
         current_user_id: Some(current_user.id()),
-        current_user_is_admin: current_user.is_admin(),
-        admin_mode: view.admin_mode(current_user.is_admin()),
-        users: if view.admin_mode(current_user.is_admin()) {
+        current_user_is_admin: current_user.has_admin_session(),
+        admin_mode: current_user.has_admin_session(),
+        users: if current_user.has_admin_session() {
             list_users(&pool).await?
         } else {
             Vec::new()
@@ -616,7 +542,6 @@ async fn cancel_slot(
     State(pool): State<SqlitePool>,
     lang: Language,
     Path(slot_id): Path<i64>,
-    Query(view): Query<ViewQuery>,
     current_user: BookingIdentity,
 ) -> Result<Html<String>, AppError> {
     match cancel_booking_for_slot(&pool, slot_id, current_user.id()).await? {
@@ -641,9 +566,9 @@ async fn cancel_slot(
         lang,
         slot,
         current_user_id: Some(current_user.id()),
-        current_user_is_admin: current_user.is_admin(),
-        admin_mode: view.admin_mode(current_user.is_admin()),
-        users: if view.admin_mode(current_user.is_admin()) {
+        current_user_is_admin: current_user.has_admin_session(),
+        admin_mode: current_user.has_admin_session(),
+        users: if current_user.has_admin_session() {
             list_users(&pool).await?
         } else {
             Vec::new()
@@ -827,7 +752,7 @@ async fn render_user_selector(
         },
         selected_user_id: user.map(|user| user.id),
         current_user_label: user.map_or_else(String::new, |user| {
-            if user.is_admin {
+            if user.has_admin_session {
                 format!("{} | Admin", user.name)
             } else {
                 user.name.clone()
@@ -1031,7 +956,7 @@ async fn admin_login(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    let mut response = identity_redirect(&headers, "/slots?mode=admin");
+    let mut response = identity_redirect(&headers, "/slots");
     response
         .headers_mut()
         .append(header::SET_COOKIE, admin_cookie(&token, 43_200)?);
@@ -1093,154 +1018,6 @@ async fn service_worker(Extension(brand): Extension<Brand>) -> impl IntoResponse
             brand.name(),
             include_str!("../assets/sw.js")
         ),
-    )
-}
-
-async fn pwa_js() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        include_str!("../assets/pwa.js"),
-    )
-}
-
-async fn icon_192(Extension(brand): Extension<Brand>) -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/png")],
-        match brand {
-            Brand::Hoopline => include_bytes!("../assets/icon-192.png").as_slice(),
-            Brand::Slomos => {
-                include_bytes!("../assets/img/favicons/manifest-icon-192.maskable.png").as_slice()
-            }
-        },
-    )
-}
-
-async fn icon_512(Extension(brand): Extension<Brand>) -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/png")],
-        match brand {
-            Brand::Hoopline => include_bytes!("../assets/icon-512.png").as_slice(),
-            Brand::Slomos => {
-                include_bytes!("../assets/img/favicons/manifest-icon-512.maskable.png").as_slice()
-            }
-        },
-    )
-}
-
-async fn maskable_icon() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/png")],
-        include_bytes!("../assets/img/favicons/manifest-icon-maskable.png").as_slice(),
-    )
-}
-
-async fn apple_touch_icon(Extension(brand): Extension<Brand>) -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/png")],
-        match brand {
-            Brand::Hoopline => include_bytes!("../assets/apple-touch-icon.png").as_slice(),
-            Brand::Slomos => {
-                include_bytes!("../assets/img/favicons/apple-touch-icon.png").as_slice()
-            }
-        },
-    )
-}
-
-async fn favicon_ico() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/vnd.microsoft.icon")],
-        include_bytes!("../assets/img/favicons/favicon.ico").as_slice(),
-    )
-}
-
-async fn favicon_svg() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/svg+xml")],
-        include_bytes!("../assets/img/favicons/favicon.svg").as_slice(),
-    )
-}
-
-async fn slomos_logo() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/svg+xml")],
-        include_bytes!("../assets/img/slomos-logo.svg").as_slice(),
-    )
-}
-
-async fn app_css() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-        include_str!("../assets/app.css"),
-    )
-}
-
-async fn app_js() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        include_str!("../assets/app.js"),
-    )
-}
-
-async fn htmx_js() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        include_str!("../assets/htmx.min.js"),
-    )
-}
-
-async fn name_search_js() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        include_str!("../assets/name-search.js"),
-    )
-}
-
-async fn rockets_wallpaper() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/webp")],
-        include_bytes!("../assets/wallpaper/rockets.webp").as_slice(),
-    )
-}
-
-async fn bulls_wallpaper() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/webp")],
-        include_bytes!("../assets/wallpaper/bulls.webp").as_slice(),
-    )
-}
-
-async fn germany_wallpaper() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/webp")],
-        include_bytes!("../assets/wallpaper/germany.webp").as_slice(),
-    )
-}
-
-async fn dirk_wallpaper() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/webp")],
-        include_bytes!("../assets/wallpaper/dirk_nowitzki_2011_retro.webp").as_slice(),
-    )
-}
-
-async fn bird_wallpaper() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/webp")],
-        include_bytes!("../assets/wallpaper/larry_bird_dark_graphic_novel.webp").as_slice(),
-    )
-}
-
-async fn alba_wallpaper() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/webp")],
-        include_bytes!("../assets/wallpaper/alba_berlin_2026_yellow_blue.webp").as_slice(),
-    )
-}
-
-async fn knicks_wallpaper() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/webp")],
-        include_bytes!("../assets/wallpaper/knicks_2026_champions.webp").as_slice(),
     )
 }
 

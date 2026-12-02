@@ -61,7 +61,7 @@ test('admin can edit a game and the recurring release setting', async ({ page, c
   const keep = page.getByLabel('Keep all bookings');
   if (await keep.count()) await keep.check();
   await page.getByRole('button', { name: 'Save game' }).click();
-  await expect(page).toHaveURL(/\/slots\?mode=admin/);
+  await expect(page).toHaveURL(/\/slots$/);
   await expect(page.getByText('Changed game').first()).toBeVisible();
   const map = page.getByRole('link', { name: `${original} test (opens map in a new tab)` });
   await expect(map).toHaveAttribute('href', 'https://example.com/game-map');
@@ -91,7 +91,7 @@ test('admin can edit a game and the recurring release setting', async ({ page, c
 
 test('password controls admin access and leave keeps the member', async ({ page, context, baseURL }) => {
   await context.addCookies([{ name: 'user_id', value: '2', url: baseURL }]);
-  await page.goto('/slots?mode=admin');
+  await page.goto('/slots');
   await expect(page.getByText('Admin mode', { exact: true })).toHaveCount(0);
   await page.getByRole('link', { name: 'Admin UI' }).click();
   await page.getByLabel('Password').fill('wrong');

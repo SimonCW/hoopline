@@ -94,7 +94,7 @@ async fn cancellation_links_automatic_promotion_to_the_correct_actor() {
     assert_eq!(details.list, BookingList::Waitlist);
     assert_eq!(details.caused_by_activity_id, Some(rows[2].get("id")));
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
-    assert_eq!(slot.player_user_ids, vec![2]);
+    assert_eq!(slot.player_ids(), vec![2]);
 }
 
 #[tokio::test]
@@ -168,7 +168,7 @@ async fn admin_removal_and_its_automatic_promotion_do_not_create_activity() {
     );
     assert_eq!(count(&pool).await, 2);
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
-    assert_eq!(slot.player_user_ids, vec![2]);
+    assert_eq!(slot.player_ids(), vec![2]);
 }
 
 #[tokio::test]
@@ -202,8 +202,8 @@ async fn activity_failure_rolls_back_signup_and_cancellation() {
     .unwrap();
     assert!(db::cancel_booking_for_slot(&pool, 1, 1).await.is_err());
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
-    assert_eq!(slot.player_user_ids, vec![1]);
-    assert_eq!(slot.waitlist_user_ids, vec![2]);
+    assert_eq!(slot.player_ids(), vec![1]);
+    assert_eq!(slot.waitlist_ids(), vec![2]);
     assert_eq!(slot.revision, 2);
     assert_eq!(count(&pool).await, 2);
 }
