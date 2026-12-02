@@ -198,6 +198,20 @@ impl Locale {
         }
     }
 
+    pub(crate) fn remove_member(self, name: &str) -> String {
+        match self {
+            Self::En => format!("Remove {name}"),
+            Self::De => format!("{name} entfernen"),
+        }
+    }
+
+    pub(crate) fn promote_member(self, name: &str) -> String {
+        match self {
+            Self::En => format!("Promote {name} to the player list"),
+            Self::De => format!("{name} auf die Spielerliste nachrücken lassen"),
+        }
+    }
+
     pub(crate) fn admin_login_help(self, name: &str) -> String {
         match self {
             Self::En => format!("Enter the admin password to open the admin UI as {name}."),
@@ -542,4 +556,23 @@ copybook! {
     alerts_help: "Get an alert if you move up. Check your booking here if no alert arrives.", "Lass dich benachrichtigen, wenn du nachrückst. Prüfe deine Anmeldung hier, wenn keine Benachrichtigung ankommt.";
     setting_up_alerts: "Setting up alerts…", "Benachrichtigungen werden eingerichtet …";
     alerts_setup_failed: "Alerts could not be enabled. Try again.", "Benachrichtigungen konnten nicht aktiviert werden. Versuche es erneut.";
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Locale;
+
+    #[test]
+    fn admin_roster_labels_name_the_member_in_both_languages() {
+        assert_eq!(Locale::En.remove_member("Ana"), "Remove Ana");
+        assert_eq!(Locale::De.remove_member("Ana"), "Ana entfernen");
+        assert_eq!(
+            Locale::En.promote_member("Ana"),
+            "Promote Ana to the player list"
+        );
+        assert_eq!(
+            Locale::De.promote_member("Ana"),
+            "Ana auf die Spielerliste nachrücken lassen"
+        );
+    }
 }

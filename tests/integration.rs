@@ -1772,6 +1772,7 @@ async fn post_admin_remove_triggers_waitlist_promotion() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = response_body_string(response).await;
     assert!(body.contains("Remove"));
+    assert!(body.contains("aria-label=\"Remove "), "{body}");
 
     let removed_count: i64 =
         sqlx::query("SELECT COUNT(*) as count FROM bookings WHERE slot_id = ? AND user_id = ?")
