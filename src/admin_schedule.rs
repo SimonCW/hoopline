@@ -85,8 +85,7 @@ pub(crate) async fn page(
     headers: HeaderMap,
 ) -> Result<Html<String>, AppError> {
     let user = admin_user(&pool, &headers).await?;
-    let feedback = generation_feedback(lang.locale, uri.query());
-    render(&pool, lang, &user, feedback).await
+    render(&pool, lang, &user, uri.query()).await
 }
 
 /// Creates released games now and redirects to the schedule page with the report.
@@ -102,7 +101,7 @@ pub(crate) async fn generate(
     let report = crate::db::create_upcoming_slots_report(&pool, crate::clock::now()).await?;
     let mut query = url::form_urlencoded::Serializer::new(String::new());
     query.append_pair("created", &report.created.to_string());
-    for warning in &report.warnings {
+    for warning in report.warnings.iter().take(MAX_REPORTED_SKIPS) {
         query.append_pair("skipped", &warning.to_query());
     }
     Ok(Redirect::to(&format!(
@@ -112,24 +111,38 @@ pub(crate) async fn generate(
     .into_response())
 }
 
+/// The most skipped games that the report lists.
+const MAX_REPORTED_SKIPS: usize = 20;
+
 /// Builds the localized report from the query that [`generate`] sends.
-fn generation_feedback(locale: Locale, query: Option<&str>) -> String {
+///
+/// The query is untrusted. Only a count, known reasons, dates and existing
+/// schedule IDs are used; venue names come from `schedules`.
+fn generation_feedback(locale: Locale, query: Option<&str>, schedules: &[Schedule]) -> String {
     let Some(query) = query else {
         return String::new();
+    };
+    let venue_of = |id| {
+        schedules
+            .iter()
+            .find(|schedule| schedule.id == id)
+            .map(|schedule| schedule.venue.clone())
     };
     let mut created = None;
     let mut warnings = Vec::new();
     for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
         match key.as_ref() {
-            "created" => created = value.parse::<i64>().ok(),
-            "skipped" => warnings.extend(GenerationWarning::from_query(&value)),
+            "created" => created = value.parse::<u16>().ok(),
+            "skipped" if warnings.len() < MAX_REPORTED_SKIPS => {
+                warnings.extend(GenerationWarning::from_query(&value, venue_of));
+            }
             _ => {}
         }
     }
     let Some(created) = created else {
         return String::new();
     };
-    std::iter::once(locale.games_created(created))
+    std::iter::once(locale.games_created(i64::from(created)))
         .chain(warnings.iter().map(|warning| warning.message(locale)))
         .collect::<Vec<_>>()
         .join(" ")
@@ -139,7 +152,7 @@ async fn render(
     pool: &SqlitePool,
     lang: Language,
     user: &UserIdentity,
-    generation_feedback: String,
+    report_query: Option<&str>,
 ) -> Result<Html<String>, AppError> {
     let rows = sqlx::query("SELECT id, weekday, time_local, venue, map_url, max_players, max_waitlist, duration_minutes, is_active, revision FROM slot_schedules ORDER BY weekday, time_local, id")
         .fetch_all(pool).await?;
@@ -170,6 +183,7 @@ async fn render(
     let (next, monday) = scheduling::next_release(crate::clock::now(), time)
         .map_err(|_| AppError::BadRequest(Problem::InvalidReleaseTime))?;
     let next_release = lang.locale.release_summary(next, monday);
+    let generation_feedback = generation_feedback(lang.locale, report_query, &schedules);
     Ok(Html(
         SchedulePage {
             title: lang.text.recurring_schedule,

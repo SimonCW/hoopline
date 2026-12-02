@@ -3043,3 +3043,35 @@ async fn sign_in_without_javascript_needs_an_exact_name() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn generation_report_in_the_url_shows_only_typed_values() {
+    let pool = test_pool().await;
+    let schedule: i64 = sqlx::query_scalar("SELECT id FROM slot_schedules ORDER BY id LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let venue: String = sqlx::query_scalar("SELECT venue FROM slot_schedules WHERE id = ?")
+        .bind(schedule)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let app = app_with_pool(pool);
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair("created", "2");
+    query.append_pair("skipped", "duplicate,2026-12-10,999999");
+    query.append_pair("skipped", "duplicate,2026-12-10,Fake venue");
+    query.append_pair("skipped", "Call this number now");
+    for _ in 0..30 {
+        query.append_pair("skipped", &format!("duplicate,2026-12-10,{schedule}"));
+    }
+    let page = schedule_after_redirect(&app, &format!("/admin/schedule?{}", query.finish())).await;
+    assert!(page.contains("Created 2 games."), "{page}");
+    assert!(!page.contains("Fake venue"), "{page}");
+    assert!(!page.contains("Call this number"), "{page}");
+    let skipped = format!("Skipped {venue} on 2026-12-10");
+    assert_eq!(page.matches(&skipped).count(), 20, "{page}");
+    // A count that is not a small number shows no report.
+    let page = schedule_after_redirect(&app, "/admin/schedule?created=99999999999").await;
+    assert!(!page.contains("generation-result"), "{page}");
+}

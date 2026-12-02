@@ -530,47 +530,86 @@ pub(crate) struct GenerationReport {
     pub warnings: Vec<GenerationWarning>,
 }
 
-pub(crate) enum GenerationWarning {
-    InvalidTime { venue: String, date: NaiveDate },
-    Duplicate { venue: String, date: NaiveDate },
+/// Why generation skipped a game.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SkipReason {
+    /// The local time does not exist or is ambiguous because of daylight saving.
+    InvalidTime,
+    /// Another generated game uses this time and venue.
+    Duplicate,
 }
 
-impl GenerationWarning {
-    /// Encodes the warning as `kind,date,venue` for a redirect query.
-    pub(crate) fn to_query(&self) -> String {
-        let (kind, venue, date) = match self {
-            Self::InvalidTime { venue, date } => ("invalid", venue, date),
-            Self::Duplicate { venue, date } => ("duplicate", venue, date),
-        };
-        format!("{kind},{date},{venue}")
-    }
-
-    /// Decodes a value from [`Self::to_query`]. The venue may contain commas.
-    pub(crate) fn from_query(value: &str) -> Option<Self> {
-        let mut parts = value.splitn(3, ',');
-        let kind = parts.next()?;
-        let date = parts.next()?.parse().ok()?;
-        let venue = parts.next()?.to_owned();
-        match kind {
-            "invalid" => Some(Self::InvalidTime { venue, date }),
-            "duplicate" => Some(Self::Duplicate { venue, date }),
-            _ => None,
+impl SkipReason {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::InvalidTime => "invalid",
+            Self::Duplicate => "duplicate",
         }
     }
 
+    fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "invalid" => Some(Self::InvalidTime),
+            "duplicate" => Some(Self::Duplicate),
+            _ => None,
+        }
+    }
+}
+
+/// One game that generation skipped.
+pub(crate) struct GenerationWarning {
+    pub reason: SkipReason,
+    pub schedule_id: i64,
+    pub venue: String,
+    pub date: NaiveDate,
+}
+
+impl GenerationWarning {
+    /// Encodes the warning as `reason,date,schedule_id` for a redirect query.
+    ///
+    /// The query holds only typed values. The venue is not included; the
+    /// schedule page reads it from the schedule.
+    pub(crate) fn to_query(&self) -> String {
+        format!("{},{},{}", self.reason.code(), self.date, self.schedule_id)
+    }
+
+    /// Decodes a value from [`Self::to_query`].
+    ///
+    /// `venue_of` returns the venue of a schedule ID. Returns `None` for a
+    /// malformed value or an unknown schedule.
+    pub(crate) fn from_query(
+        value: &str,
+        venue_of: impl Fn(i64) -> Option<String>,
+    ) -> Option<Self> {
+        let mut parts = value.split(',');
+        let reason = SkipReason::from_code(parts.next()?)?;
+        let date = parts.next()?.parse().ok()?;
+        let schedule_id = parts.next()?.parse().ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            reason,
+            schedule_id,
+            venue: venue_of(schedule_id)?,
+            date,
+        })
+    }
+
     pub(crate) fn message(&self, locale: Locale) -> String {
-        match (self, locale) {
-            (Self::InvalidTime { venue, date }, Locale::En) => {
+        let Self { venue, date, .. } = self;
+        match (self.reason, locale) {
+            (SkipReason::InvalidTime, Locale::En) => {
                 format!("Skipped {venue} on {date}: local time is invalid or ambiguous.")
             }
-            (Self::Duplicate { venue, date }, Locale::En) => {
+            (SkipReason::Duplicate, Locale::En) => {
                 format!("Skipped {venue} on {date}: another game uses this time and location.")
             }
-            (Self::InvalidTime { venue, date }, Locale::De) => format!(
+            (SkipReason::InvalidTime, Locale::De) => format!(
                 "{venue} am {} übersprungen: Die Uhrzeit ist ungültig oder nicht eindeutig.",
                 date.format("%d.%m.%Y")
             ),
-            (Self::Duplicate { venue, date }, Locale::De) => format!(
+            (SkipReason::Duplicate, Locale::De) => format!(
                 "{venue} am {} übersprungen: An diesem Ort findet zur selben Zeit bereits ein Spiel statt.",
                 date.format("%d.%m.%Y")
             ),
@@ -621,7 +660,9 @@ pub(crate) async fn create_upcoming_slots_report(
                 .from_local_datetime(&target_date.and_time(time))
                 .single()
             else {
-                warnings.push(GenerationWarning::InvalidTime {
+                warnings.push(GenerationWarning {
+                    reason: SkipReason::InvalidTime,
+                    schedule_id: schedule.id,
                     venue: schedule.venue.clone(),
                     date: target_date,
                 });
@@ -637,7 +678,9 @@ pub(crate) async fn create_upcoming_slots_report(
                 .bind(&schedule.venue).bind(&datetime).bind(schedule.id).bind(target_date.to_string())
                 .fetch_one(&mut *tx).await?;
             if collision {
-                warnings.push(GenerationWarning::Duplicate {
+                warnings.push(GenerationWarning {
+                    reason: SkipReason::Duplicate,
+                    schedule_id: schedule.id,
                     venue: schedule.venue.clone(),
                     date: target_date,
                 });
@@ -1478,25 +1521,36 @@ mod tests {
 
     #[test]
     fn generation_warnings_survive_the_redirect_query() {
+        use super::{GenerationWarning, SkipReason};
         let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
-        for warning in [
-            super::GenerationWarning::Duplicate {
+        let venue_of = |id| (id == 4).then(|| "Court, Hall 2".to_owned());
+        for reason in [SkipReason::Duplicate, SkipReason::InvalidTime] {
+            let warning = GenerationWarning {
+                reason,
+                schedule_id: 4,
                 venue: "Court, Hall 2".into(),
                 date,
-            },
-            super::GenerationWarning::InvalidTime {
-                venue: "Ceci".into(),
-                date,
-            },
-        ] {
-            let decoded = super::GenerationWarning::from_query(&warning.to_query()).unwrap();
+            };
+            // Only typed values travel in the URL.
+            assert!(!warning.to_query().contains("Court"));
+            let decoded = GenerationWarning::from_query(&warning.to_query(), venue_of).unwrap();
             assert_eq!(
                 decoded.message(crate::i18n::Locale::En),
                 warning.message(crate::i18n::Locale::En)
             );
         }
-        assert!(super::GenerationWarning::from_query("other,2026-12-10,Court").is_none());
-        assert!(super::GenerationWarning::from_query("duplicate,not-a-date,Court").is_none());
+        for value in [
+            "other,2026-12-10,4",
+            "duplicate,not-a-date,4",
+            "duplicate,2026-12-10,5",
+            "duplicate,2026-12-10,4,Injected text",
+            "duplicate,2026-12-10,Court",
+        ] {
+            assert!(
+                GenerationWarning::from_query(value, venue_of).is_none(),
+                "{value}"
+            );
+        }
     }
 
     async fn promotion_fixture() -> sqlx::SqlitePool {
