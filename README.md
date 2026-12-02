@@ -72,9 +72,11 @@ Press `q` in Bacon to stop it.
   Bird, and New York at 20. Unlocks are permanent.
 - A game counts if the member is on the player list at tip-off and did not
   cancel their booking for it on the same Berlin calendar date. Hoopline
-  counts bookings, not attendance. For older games, Hoopline uses the retained
-  roster and activity log. It cannot reconstruct admin edits from before
-  admin actions were logged.
+  counts bookings, not attendance. Theme credit uses the roster at tip-off.
+  Admin activity rows do not change it: before an admin changes the roster of a
+  started game, Hoopline saves the credit for that game. For games that started before
+  theme awards existed, Hoopline uses the retained roster and activity log. It
+  cannot undo admin edits made to those games after tip-off.
 - Hoopline records each unlock in the activity log. A notice appears the next
   time the member opens the booking overview. Dismissal applies to that browser.
 - A member cancellation automatically promotes the first waitlist member. When
@@ -239,6 +241,7 @@ Keep database access restricted: the log contains member names and booking histo
 For example, this query counts player cancellations on game day within two hours
 before the start. It excludes waitlist departures and cancellations after start:
 
+<!-- readme-query: late-cancellations -->
 ```sql
 SELECT subject_user_id, COUNT(*) AS late_cancellations
 FROM activity_log
@@ -258,6 +261,7 @@ cancellations. Keep those rules in the future feature, not in the stored events.
 This query lists all removals of one member, with the actor. Bind the member ID
 to `?`. A row where the actor is the member is their own cancellation:
 
+<!-- readme-query: member-removals -->
 ```sql
 SELECT occurred_at, kind, actor_user_id, actor_name, slot_starts_at, venue,
        json_extract(details, '$.list') AS list,

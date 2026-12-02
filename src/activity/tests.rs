@@ -372,17 +372,20 @@ async fn snapshots_use_berlin_dates_in_winter_summer_and_dst_transitions() {
     }
 }
 
+/// Returns the SQL block after `<!-- readme-query: {name} -->` in the README.
+fn readme_query(name: &str) -> &'static str {
+    let readme = include_str!("../../README.md");
+    let marker = format!("<!-- readme-query: {name} -->\n```sql\n");
+    let (_, rest) = readme
+        .split_once(&marker)
+        .unwrap_or_else(|| panic!("README has no query marker {name}"));
+    rest.split("```").next().unwrap()
+}
+
 #[tokio::test]
 async fn documented_query_counts_only_game_day_player_cancellations_within_two_hours() {
     // Execute the documented SQL itself so the example cannot drift from this test.
-    let readme = include_str!("../../README.md");
-    let query = readme
-        .split("```sql\n")
-        .nth(1)
-        .unwrap()
-        .split("```")
-        .next()
-        .unwrap();
+    let query = readme_query("late-cancellations");
     for (game, cancellation, waitlist, expected) in [
         ("2099-07-02T18:00:00Z", "2099-07-02T16:00:00Z", false, 1),
         ("2099-07-02T18:00:00Z", "2099-07-02T15:59:59Z", false, 0),
@@ -1002,14 +1005,7 @@ async fn activity_failure_rolls_back_a_game_edit() {
 
 #[tokio::test]
 async fn documented_removal_query_lists_member_and_admin_removals_with_the_actor() {
-    let readme = include_str!("../../README.md");
-    let query = readme
-        .split("```sql\n")
-        .nth(2)
-        .unwrap()
-        .split("```")
-        .next()
-        .unwrap();
+    let query = readme_query("member-removals");
     let pool = fixture().await;
     sqlx::query("UPDATE slots SET max_waitlist = 2")
         .execute(&pool)
