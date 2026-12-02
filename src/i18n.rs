@@ -94,21 +94,30 @@ impl Locale {
         best.1
     }
 
-    /// Formats the start of a game relative to the application clock.
+    /// Formats the start and end of a game relative to the application clock.
     pub(crate) fn game_time(self, slot: &Slot) -> String {
         slot.local_start().map_or_else(
             || slot.datetime.clone(),
-            |time| self.relative_time(time, crate::clock::now()),
+            |time| self.relative_time(time, slot.local_end(), crate::clock::now()),
         )
     }
 
     /// Formats a Berlin time as "Today", "Tomorrow" or a short date, relative to `now`.
     ///
-    /// The year appears only when the date is not in the current Berlin year.
-    pub(crate) fn relative_time(self, time: DateTime<chrono_tz::Tz>, now: DateTime<Utc>) -> String {
+    /// With an `end`, the clock part is a range such as "20:00–22:00". The year
+    /// appears only when the date is not in the current Berlin year.
+    pub(crate) fn relative_time(
+        self,
+        time: DateTime<chrono_tz::Tz>,
+        end: Option<DateTime<chrono_tz::Tz>>,
+        now: DateTime<Utc>,
+    ) -> String {
         let today = now.with_timezone(&chrono_tz::Europe::Berlin).date_naive();
         let date = time.date_naive();
-        let clock = time.format("%H:%M");
+        let clock = match end {
+            Some(end) => format!("{}–{}", time.format("%H:%M"), end.format("%H:%M")),
+            None => time.format("%H:%M").to_string(),
+        };
         let day = if date == today {
             Some(self.pick("Today", "Heute"))
         } else if today.succ_opt() == Some(date) {
@@ -120,8 +129,8 @@ impl Locale {
         match (self, day) {
             (Self::En, Some(day)) => format!("{day} · {clock}"),
             (Self::De, Some(day)) => format!("{day} · {clock} Uhr"),
-            (Self::En, None) if same_year => time.format("%a, %d %b · %H:%M").to_string(),
-            (Self::En, None) => time.format("%a, %d %b %Y · %H:%M").to_string(),
+            (Self::En, None) if same_year => format!("{} · {clock}", time.format("%a, %d %b")),
+            (Self::En, None) => format!("{} · {clock}", time.format("%a, %d %b %Y")),
             (Self::De, None) => {
                 let date = if same_year {
                     time.format("%d.%m.")
@@ -535,6 +544,7 @@ copybook! {
     saturday: "Saturday", "Samstag";
     sunday: "Sunday", "Sonntag";
     berlin_time: "Berlin time", "Berliner Zeit";
+    duration_minutes: "Length in minutes", "Dauer in Minuten";
     location: "Location", "Spielort";
     map_link: "Maps link (optional)", "Kartenlink (optional)";
     player_capacity: "Player capacity", "Plätze auf der Spielerliste";
@@ -617,6 +627,7 @@ mod tests {
             map_url: String::new(),
             max_players: 10,
             max_waitlist: 5,
+            duration_minutes: 120,
             players: (1..=players).map(entry).collect(),
             waitlist: (101..101 + waiting).map(entry).collect(),
         }
@@ -706,22 +717,31 @@ mod tests {
             ),
         ];
         for (time, english, german) in cases {
-            assert_eq!(Locale::En.relative_time(time, now), english);
-            assert_eq!(Locale::De.relative_time(time, now), german);
+            assert_eq!(Locale::En.relative_time(time, None, now), english);
+            assert_eq!(Locale::De.relative_time(time, None, now), german);
         }
+        let end = Some(berlin(2026, 12, 17, 21) + chrono::TimeDelta::minutes(45));
+        assert_eq!(
+            Locale::En.relative_time(berlin(2026, 12, 17, 20), end, now),
+            "Thu, 17 Dec · 20:00–21:45"
+        );
+        assert_eq!(
+            Locale::De.relative_time(berlin(2026, 12, 9, 20), end, now),
+            "Heute · 20:00–21:45 Uhr"
+        );
         // 00:30 Berlin time on 10 December: Berlin midnight decides "today", not UTC midnight.
         let late = chrono::Utc
             .with_ymd_and_hms(2026, 12, 9, 23, 30, 0)
             .unwrap();
         assert_eq!(
-            Locale::En.relative_time(berlin(2026, 12, 10, 20), late),
+            Locale::En.relative_time(berlin(2026, 12, 10, 20), None, late),
             "Today · 20:00"
         );
         let new_year = chrono::Utc
             .with_ymd_and_hms(2026, 12, 31, 12, 0, 0)
             .unwrap();
         assert_eq!(
-            Locale::En.relative_time(berlin(2027, 1, 1, 20), new_year),
+            Locale::En.relative_time(berlin(2027, 1, 1, 20), None, new_year),
             "Tomorrow · 20:00"
         );
     }

@@ -124,6 +124,8 @@ struct GameEditForm {
     time: String,
     venue: String,
     map_url: Option<String>,
+    /// Missing in pages rendered before games had a length; keeps the current length.
+    duration_minutes: Option<i64>,
     revision: i64,
     bookings: Option<String>,
 }
@@ -339,6 +341,12 @@ async fn admin_edit_game(
     if venue.is_empty() || venue.chars().count() > 120 {
         return Err(AppError::BadRequest(Problem::BadVenue));
     }
+    if form
+        .duration_minutes
+        .is_some_and(|minutes| !models::DURATION_MINUTES.contains(&minutes))
+    {
+        return Err(AppError::BadRequest(Problem::BadDuration));
+    }
     let bookings = match form.bookings.as_deref() {
         None => None,
         Some("keep") => Some(BookingsChoice::Keep),
@@ -356,6 +364,7 @@ async fn admin_edit_game(
             datetime,
             venue: venue.into(),
             map_url: validate_map_url(form.map_url.as_deref())?,
+            duration_minutes: form.duration_minutes,
             bookings,
         },
     )

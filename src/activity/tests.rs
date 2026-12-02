@@ -801,6 +801,7 @@ fn game_edit(revision: i64, datetime: &str, map_url: Option<&str>) -> db::GameEd
         datetime: datetime.parse().unwrap(),
         venue: "Court".into(),
         map_url: map_url.map(Into::into),
+        duration_minutes: None,
         bookings: None,
     }
 }
@@ -861,6 +862,8 @@ async fn time_change_that_keeps_bookings_records_one_game_edit() {
             new_venue: "New court".into(),
             old_map_url: String::new(),
             new_map_url: String::new(),
+            old_duration_minutes: Some(120),
+            new_duration_minutes: Some(120),
             bookings: Some(BookingsChoice::Keep),
         }
     );
@@ -971,6 +974,34 @@ async fn map_link_only_change_records_one_game_edit_without_a_booking_choice() {
     .await
     .unwrap();
     assert_eq!(game_edits(&pool).await.len(), 1);
+}
+
+#[tokio::test]
+async fn length_only_change_keeps_bookings_and_records_both_lengths() {
+    let pool = fixture().await;
+    db::signup_for_slot(&pool, 1, 1).await.unwrap();
+    db::edit_game(
+        &pool,
+        ADMIN_ID,
+        &db::GameEdit {
+            duration_minutes: Some(105),
+            ..game_edit(1, "2099-07-01T22:30:00Z", None)
+        },
+    )
+    .await
+    .unwrap();
+    let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
+    assert_eq!(slot.duration_minutes, 105);
+    assert!(!slot.is_override);
+    assert_eq!(slot.player_ids(), vec![1]);
+    let edits = game_edits(&pool).await;
+    assert_eq!(edits.len(), 1);
+    let details = &edits[0].5;
+    assert_eq!(
+        (details.old_duration_minutes, details.new_duration_minutes),
+        (Some(120), Some(105))
+    );
+    assert_eq!(details.bookings, None);
 }
 
 #[tokio::test]

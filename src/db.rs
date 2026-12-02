@@ -187,6 +187,8 @@ pub(crate) struct GameEdit {
     pub datetime: DateTime<Utc>,
     pub venue: String,
     pub map_url: Option<String>,
+    /// The new game length in minutes. `None` keeps the current length.
+    pub duration_minutes: Option<i64>,
     /// What happens to existing bookings when the time or venue changes.
     pub bookings: Option<BookingsChoice>,
 }
@@ -202,14 +204,18 @@ pub(crate) async fn edit_game(
     if edit.datetime <= now {
         return Err(AppError::BadRequest(Problem::PastGameTime));
     }
-    let row = sqlx::query("SELECT datetime, venue, map_url, schedule_id FROM slots WHERE id = ?")
-        .bind(edit.slot_id)
-        .fetch_one(&mut *tx)
-        .await?;
+    let row = sqlx::query(
+        "SELECT datetime, venue, map_url, duration_minutes, schedule_id FROM slots WHERE id = ?",
+    )
+    .bind(edit.slot_id)
+    .fetch_one(&mut *tx)
+    .await?;
     let old_datetime: String = row.try_get("datetime")?;
     let old_venue: String = row.try_get("venue")?;
     let old_map_url: String = row.try_get("map_url")?;
     let map_url = edit.map_url.as_deref().unwrap_or(&old_map_url);
+    let old_duration: i64 = row.try_get("duration_minutes")?;
+    let duration = edit.duration_minutes.unwrap_or(old_duration);
     let old = DateTime::parse_from_rfc3339(&old_datetime)
         .map_err(|_| AppError::BadRequest(Problem::InvalidExistingTime))?;
     let old = old.with_timezone(&Utc);
@@ -223,12 +229,16 @@ pub(crate) async fn edit_game(
         new_venue: edit.venue.clone(),
         old_map_url: old_map_url.clone(),
         new_map_url: map_url.to_owned(),
+        old_duration_minutes: Some(old_duration),
+        new_duration_minutes: Some(duration),
         bookings: None,
     };
     if old == edit.datetime && old_venue == edit.venue {
-        if old_map_url != map_url {
-            sqlx::query("UPDATE slots SET map_url = ?, revision = revision + 1 WHERE id = ?")
+        // The start and venue stay, so bookings stay valid without a choice.
+        if old_map_url != map_url || old_duration != duration {
+            sqlx::query("UPDATE slots SET map_url = ?, duration_minutes = ?, revision = revision + 1 WHERE id = ?")
                 .bind(map_url)
+                .bind(duration)
                 .bind(edit.slot_id)
                 .execute(&mut *tx)
                 .await?;
@@ -263,9 +273,9 @@ pub(crate) async fn edit_game(
     if edit.bookings == Some(BookingsChoice::Clear) {
         clear_bookings_for_edit(&mut tx, admin, edit.slot_id, now).await?;
     }
-    sqlx::query("UPDATE slots SET datetime = ?, venue = ?, map_url = ?, is_override = 1, revision = revision + 1 WHERE id = ?")
+    sqlx::query("UPDATE slots SET datetime = ?, venue = ?, map_url = ?, duration_minutes = ?, is_override = 1, revision = revision + 1 WHERE id = ?")
         .bind(edit.datetime.to_rfc3339_opts(SecondsFormat::Secs, true))
-        .bind(&edit.venue).bind(map_url).bind(edit.slot_id).execute(&mut *tx).await?;
+        .bind(&edit.venue).bind(map_url).bind(duration).bind(edit.slot_id).execute(&mut *tx).await?;
     record_game_edit(&mut tx, admin.0, edit.slot_id, edit.datetime, &details, now).await?;
     tx.commit().await?;
     Ok(())
@@ -343,6 +353,7 @@ struct SlotSchedule {
     map_url: String,
     max_players: i64,
     max_waitlist: i64,
+    duration_minutes: i64,
 }
 
 /// Initializes a `SQLite` pool, enables foreign keys, and runs migrations.
@@ -610,18 +621,39 @@ pub(crate) async fn create_upcoming_slots_report(
                 });
                 continue;
             }
-            // Keep existing booked slots, including slots created under the old UTC schedule.
-            let day_start = Berlin
-                .from_local_datetime(&target_date.and_time(NaiveTime::MIN))
-                .single()
-                .ok_or_else(|| sqlx::Error::Protocol("invalid local date".into()))?;
-            let day_end = Berlin
-                .from_local_datetime(&(target_date + Days::new(1)).and_time(NaiveTime::MIN))
-                .single()
-                .ok_or_else(|| sqlx::Error::Protocol("invalid local date".into()))?;
-            let result = sqlx::query(
-                "INSERT INTO slots (datetime, venue, map_url, max_players, max_waitlist, schedule_id, occurrence_date)
-                 SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (
+            let created = insert_generated_slot(&mut tx, schedule, &datetime, target_date).await?;
+            created_count += i64::try_from(created).unwrap_or_default();
+        }
+    }
+
+    tx.commit().await?;
+    Ok(GenerationReport {
+        created: created_count,
+        warnings,
+    })
+}
+
+/// Inserts one generated game unless a manual game or an exclusion covers that date.
+///
+/// Returns the number of inserted rows, 0 or 1.
+async fn insert_generated_slot(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    schedule: &SlotSchedule,
+    datetime: &str,
+    target_date: NaiveDate,
+) -> Result<u64, sqlx::Error> {
+    // Keep existing booked slots, including slots created under the old UTC schedule.
+    let day_start = Berlin
+        .from_local_datetime(&target_date.and_time(NaiveTime::MIN))
+        .single()
+        .ok_or_else(|| sqlx::Error::Protocol("invalid local date".into()))?;
+    let day_end = Berlin
+        .from_local_datetime(&(target_date + Days::new(1)).and_time(NaiveTime::MIN))
+        .single()
+        .ok_or_else(|| sqlx::Error::Protocol("invalid local date".into()))?;
+    let result = sqlx::query(
+                "INSERT INTO slots (datetime, venue, map_url, max_players, max_waitlist, duration_minutes, schedule_id, occurrence_date)
+                 SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (
                      SELECT 1 FROM slots WHERE schedule_id IS NULL AND venue = ?
                      AND julianday(datetime) >= julianday(?) AND julianday(datetime) < julianday(?)
                  ) AND NOT EXISTS (
@@ -633,6 +665,7 @@ pub(crate) async fn create_upcoming_slots_report(
             .bind(&schedule.map_url)
             .bind(schedule.max_players)
             .bind(schedule.max_waitlist)
+            .bind(schedule.duration_minutes)
             .bind(schedule.id)
             .bind(target_date.to_string())
             .bind(&schedule.venue)
@@ -640,17 +673,9 @@ pub(crate) async fn create_upcoming_slots_report(
             .bind(day_end.to_rfc3339())
             .bind(&schedule.venue)
             .bind(target_date.to_string())
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
-            created_count += i64::try_from(result.rows_affected()).unwrap_or_default();
-        }
-    }
-
-    tx.commit().await?;
-    Ok(GenerationReport {
-        created: created_count,
-        warnings,
-    })
+    Ok(result.rows_affected())
 }
 
 /// Returns slots with booking names split into players and waitlist.
@@ -681,6 +706,7 @@ pub async fn list_slots_at(
             s.map_url,
             s.max_players,
             s.max_waitlist,
+            s.duration_minutes,
             b.is_waitlist,
             b.user_id,
             u.name
@@ -725,6 +751,7 @@ pub async fn find_slot(pool: &SqlitePool, slot_id: i64) -> Result<Option<Slot>, 
             s.map_url,
             s.max_players,
             s.max_waitlist,
+            s.duration_minutes,
             b.is_waitlist,
             b.user_id,
             u.name
@@ -1231,7 +1258,7 @@ async fn list_active_slot_schedules(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
 ) -> Result<Vec<SlotSchedule>, sqlx::Error> {
     let rows = sqlx::query(
-        "SELECT id, weekday, time_local, venue, map_url, max_players, max_waitlist
+        "SELECT id, weekday, time_local, venue, map_url, max_players, max_waitlist, duration_minutes
          FROM slot_schedules
          WHERE is_active = 1",
     )
@@ -1248,6 +1275,7 @@ async fn list_active_slot_schedules(
                 map_url: row.try_get("map_url")?,
                 max_players: row.try_get("max_players")?,
                 max_waitlist: row.try_get("max_waitlist")?,
+                duration_minutes: row.try_get("duration_minutes")?,
             })
         })
         .collect()
@@ -1293,6 +1321,7 @@ fn slots_from_rows(rows: Vec<SqliteRow>) -> Result<Vec<Slot>, sqlx::Error> {
                     .map_err(|error| sqlx::Error::Decode(Box::new(error)))?,
                 max_waitlist: usize::try_from(row.try_get::<i64, _>("max_waitlist")?)
                     .map_err(|error| sqlx::Error::Decode(Box::new(error)))?,
+                duration_minutes: row.try_get("duration_minutes")?,
                 players: Vec::new(),
                 waitlist: Vec::new(),
             });

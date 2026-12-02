@@ -147,7 +147,8 @@ to another device, but does not prevent impersonation.
 - Every member can open **Admin UI** from the page footer and enter the shared admin password. A successful login adds `| Admin` to the selected name and opens admin mode. Admin mode shows an **Admin mode** bar above the games. Its **Leave Admin** button returns to member view and ends the admin session without changing bookings. The session also ends on logout or name change and expires after 12 hours.
 - The existing database admin flag does not grant access. Member name selection is still not authenticated. Admin actions require the separate admin session. Five failed password attempts temporarily block admin login for that member for 15 minutes. This limit does not prevent guessing across member names; use a strong password and external rate limiting.
 - Admins can add or remove members and reorder the waitlist. Removing a player promotes the first waiting member. Adding a player ahead of the waitlist is an explicit override. These roster controls also work for games that already started. The activity log records each admin roster change and game edit with the admin as actor.
-- **Edit this game** changes one occurrence. When bookings exist, the admin must choose whether to keep or clear them. Clearing removes players and waitlist members without notifications.
+- **Edit this game** changes one occurrence. When bookings exist and the time or location changes, the admin must choose whether to keep or clear them. Clearing removes players and waitlist members without notifications. A change of only the length or the map link keeps the bookings without a choice.
+- Each game has a length in minutes (15 to 600). A recurring schedule sets the length for its new games. Existing schedules and games use 120 minutes. Game cards show the time range, for example "20:00–21:45".
 - **Edit recurring schedule** changes defaults for newly generated games only. Existing games and bookings stay unchanged. Pausing a schedule does not remove published games. Previously opened games remain available when the release time changes. The schedule page also has **Generate open games**. It creates released games at once, instead of at the next one-minute renewal, and reports skipped games (invalid local time or a duplicate time and venue). It is a normal form post that sends the displayed member ID as a form field. That field is a stale-page check, not a CSRF token. `SameSite=Lax` cookies do not stop other apps on the same site (for example, other `*.hostim.app` apps), so the app accepts this post only when the browser marks it `Sec-Fetch-Site: same-origin`. Without that header, the `Origin` header must match the request host or `APP_ORIGIN`. Other requests receive HTTP 403.
 
 ### Activity log
@@ -180,12 +181,14 @@ The app also records successful admin changes. The actor is the admin:
 - `admin.auto_promoted`: an admin removal of a player moves the first waiter to
   the player list. The snapshot shows the booking before the promotion.
   `caused_by_activity_id` is the ID of the `admin.removed` row.
-- `admin.game_edited`: an admin changes the time, venue, or map link of one
-  game. A game has no single member subject, so the subject is the admin, and
-  the game fields show the new values. `details` has `old_starts_at`,
-  `new_starts_at`, `old_venue`, `new_venue`, `old_map_url`, `new_map_url`, and
-  `bookings`. `bookings` is `"keep"`, `"clear"`, or `null` when no choice was
-  needed, for example for a map-link-only change. An edit that changes nothing
+- `admin.game_edited`: an admin changes the time, venue, length, or map link of
+  one game. A game has no single member subject, so the subject is the admin,
+  and the game fields show the new values. `details` has `old_starts_at`,
+  `new_starts_at`, `old_venue`, `new_venue`, `old_map_url`, `new_map_url`,
+  `old_duration_minutes`, `new_duration_minutes`, and `bookings`. Rows written
+  before games had a length do not have the two duration fields. `bookings` is
+  `"keep"`, `"clear"`, or `null` when no choice was needed, for example for a
+  change of only the map link or the length. An edit that changes nothing
   creates no row.
 
 Theme awards and the late-cancellation query below read only `booking.*`

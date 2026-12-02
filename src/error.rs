@@ -60,7 +60,8 @@ problems! {
     GameStarted: "This game has already started.", "Dieses Spiel hat bereits begonnen.";
     DuplicateGame: "A game already exists at this date, time, and location.", "An diesem Ort gibt es zu diesem Datum und dieser Uhrzeit bereits ein Spiel.";
     InvalidReleaseTime: "Invalid release time.", "Die Freigabezeit ist ungültig.";
-    BadSchedule: "Check the weekday, time, location, and capacities.", "Prüfe den Wochentag, die Uhrzeit, den Spielort und die Anzahl der Plätze.";
+    BadSchedule: "Check the weekday, time, length, location, and capacities.", "Prüfe den Wochentag, die Uhrzeit, die Dauer, den Spielort und die Anzahl der Plätze.";
+    BadDuration: "Enter a game length from 15 to 600 minutes.", "Gib eine Spieldauer von 15 bis 600 Minuten ein.";
     BadReleaseTime: "Enter a valid release time.", "Gib eine gültige Freigabezeit ein.";
     UnsafeReleaseTime: "Choose a release time from 04:00 to 23:59 to avoid daylight-saving changes.", "Wähle eine Freigabezeit zwischen 04:00 und 23:59 Uhr, um Probleme bei der Zeitumstellung zu vermeiden.";
     DeviceRequired: "Device ownership is required.", "Dieses Gerät konnte nicht zugeordnet werden.";

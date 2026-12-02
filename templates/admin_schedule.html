@@ -14,6 +14,7 @@
             {% endfor %}
         </select>
         <label for="time-{{ schedule.id }}">{{ lang.text.berlin_time }}</label><input id="time-{{ schedule.id }}" type="time" name="time_local" value="{{ schedule.time_local }}" required>
+        <label for="length-{{ schedule.id }}">{{ lang.text.duration_minutes }}</label><input id="length-{{ schedule.id }}" type="number" name="duration_minutes" min="15" max="600" step="5" value="{{ schedule.duration_minutes }}" required>
         <label for="venue-{{ schedule.id }}">{{ lang.text.location }}</label><input id="venue-{{ schedule.id }}" name="venue" maxlength="120" value="{{ schedule.venue }}" required>
         <label for="map-{{ schedule.id }}">{{ lang.text.map_link }}</label><input id="map-{{ schedule.id }}" type="url" name="map_url" maxlength="2048" value="{{ schedule.map_url }}">
         <label for="players-{{ schedule.id }}">{{ lang.text.player_capacity }}</label><input id="players-{{ schedule.id }}" type="number" name="max_players" min="1" max="100" value="{{ schedule.max_players }}" required>
@@ -28,6 +29,7 @@
             {% for (number, day) in lang.locale.weekdays() %}<option value="{{ number }}">{{ day }}</option>{% endfor %}
         </select>
         <label for="new-time">{{ lang.text.berlin_time }}</label><input id="new-time" type="time" name="time_local" required>
+        <label for="new-length">{{ lang.text.duration_minutes }}</label><input id="new-length" type="number" name="duration_minutes" min="15" max="600" step="5" value="120" required>
         <label for="new-venue">{{ lang.text.location }}</label><input id="new-venue" name="venue" maxlength="120" required>
         <label for="new-map">{{ lang.text.map_link }}</label><input id="new-map" type="url" name="map_url" maxlength="2048">
         <label for="new-players">{{ lang.text.player_capacity }}</label><input id="new-players" type="number" name="max_players" min="1" max="100" value="15" required>

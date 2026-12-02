@@ -20,6 +20,9 @@ use crate::{
     push, scheduling, themes,
 };
 
+/// The game length for a new schedule when the form does not send one.
+const DEFAULT_DURATION_MINUTES: i64 = 120;
+
 struct Schedule {
     id: i64,
     weekday: i64,
@@ -28,6 +31,7 @@ struct Schedule {
     map_url: String,
     max_players: i64,
     max_waitlist: i64,
+    duration_minutes: i64,
     is_active: bool,
     revision: i64,
 }
@@ -54,6 +58,8 @@ pub(crate) struct ScheduleForm {
     map_url: Option<String>,
     max_players: i64,
     max_waitlist: i64,
+    /// Game length in minutes. Missing in pages rendered before games had a length.
+    duration_minutes: Option<i64>,
     is_active: Option<String>,
     revision: Option<i64>,
 }
@@ -165,7 +171,7 @@ async fn render(
     user: &UserIdentity,
     generation_feedback: String,
 ) -> Result<Html<String>, AppError> {
-    let rows = sqlx::query("SELECT id, weekday, time_local, venue, map_url, max_players, max_waitlist, is_active, revision FROM slot_schedules ORDER BY weekday, time_local, id")
+    let rows = sqlx::query("SELECT id, weekday, time_local, venue, map_url, max_players, max_waitlist, duration_minutes, is_active, revision FROM slot_schedules ORDER BY weekday, time_local, id")
         .fetch_all(pool).await?;
     let schedules = rows
         .into_iter()
@@ -178,6 +184,7 @@ async fn render(
                 map_url: row.try_get("map_url")?,
                 max_players: row.try_get("max_players")?,
                 max_waitlist: row.try_get("max_waitlist")?,
+                duration_minutes: row.try_get("duration_minutes")?,
                 is_active: row.try_get::<i64, _>("is_active")? != 0,
                 revision: row.try_get("revision")?,
             })
@@ -213,6 +220,9 @@ fn validate(form: &ScheduleForm) -> Result<(), AppError> {
     if !(1..=7).contains(&form.weekday)
         || !(1..=100).contains(&form.max_players)
         || !(0..=100).contains(&form.max_waitlist)
+        || form
+            .duration_minutes
+            .is_some_and(|minutes| !crate::models::DURATION_MINUTES.contains(&minutes))
         || form.venue.trim().is_empty()
         || form.venue.trim().chars().count() > 120
         || NaiveTime::parse_from_str(&form.time_local, "%H:%M").is_err()
@@ -230,8 +240,9 @@ pub(crate) async fn create(
 ) -> Result<Response, AppError> {
     validate(&form)?;
     let map_url = crate::validate_map_url(form.map_url.as_deref())?.unwrap_or_default();
-    sqlx::query("INSERT INTO slot_schedules (weekday, time_local, venue, map_url, max_players, max_waitlist, is_active) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    sqlx::query("INSERT INTO slot_schedules (weekday, time_local, venue, map_url, max_players, max_waitlist, duration_minutes, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
         .bind(form.weekday).bind(&form.time_local).bind(form.venue.trim()).bind(map_url).bind(form.max_players).bind(form.max_waitlist)
+        .bind(form.duration_minutes.unwrap_or(DEFAULT_DURATION_MINUTES))
         .bind(i64::from(form.is_active.is_some())).execute(&pool).await?;
     Ok(identity_redirect(&headers, "/admin/schedule"))
 }
@@ -246,8 +257,9 @@ pub(crate) async fn update(
     validate(&form)?;
     let map_url = crate::validate_map_url(form.map_url.as_deref())?;
     let revision = form.revision.ok_or(AppError::StaleSlot)?;
-    let result = sqlx::query("UPDATE slot_schedules SET weekday=?, time_local=?, venue=?, map_url=COALESCE(?, map_url), max_players=?, max_waitlist=?, is_active=?, revision=revision+1 WHERE id=? AND revision=?")
+    let result = sqlx::query("UPDATE slot_schedules SET weekday=?, time_local=?, venue=?, map_url=COALESCE(?, map_url), max_players=?, max_waitlist=?, duration_minutes=COALESCE(?, duration_minutes), is_active=?, revision=revision+1 WHERE id=? AND revision=?")
         .bind(form.weekday).bind(&form.time_local).bind(form.venue.trim()).bind(map_url).bind(form.max_players).bind(form.max_waitlist)
+        .bind(form.duration_minutes)
         .bind(i64::from(form.is_active.is_some())).bind(id).bind(revision).execute(&pool).await?;
     if result.rows_affected() != 1 {
         return Err(AppError::StaleSlot);

@@ -1167,6 +1167,54 @@ async fn schedule_changes_require_admin_and_preserve_existing_games() {
 }
 
 #[tokio::test]
+async fn schedule_length_carries_to_generated_games_and_shows_the_end_time() {
+    use chrono::TimeZone;
+    let pool = test_pool().await;
+    let app = app_with_pool(pool.clone());
+    let fields = "weekday=4&time_local=20%3A00&duration_minutes=105&venue=Length+court&max_players=12&max_waitlist=4&is_active=on";
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/admin/schedule")
+                .header(header::COOKIE, "user_id=1; admin_session=test-session")
+                .header("x-hoopline-user", "1")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(fields))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    // Tuesday 6 January 2099 opens that week, including Thursday 8 January.
+    let now = chrono::Utc.with_ymd_and_hms(2099, 1, 6, 12, 0, 0).unwrap();
+    db::create_upcoming_slots(&pool, now).await.unwrap();
+    let (id, minutes): (i64, i64) =
+        sqlx::query_as("SELECT id, duration_minutes FROM slots WHERE venue = 'Length court'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(minutes, 105);
+    let page = app
+        .oneshot(
+            Request::builder()
+                .uri("/slots")
+                .header(header::COOKIE, "user_id=2")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = response_body_string(page).await;
+    let card = &body[body.find(&format!("id=\"slot-{id}\"")).unwrap()..];
+    assert!(card.contains("Thu, 08 Jan 2099 · 20:00–21:45"), "{card}");
+    // Existing games keep the default length of two hours.
+    let fixture = &body[body.find("id=\"slot-1\"").unwrap()..];
+    assert!(fixture.contains("Mon, 05 Jan 2099 · 20:00–22:00"));
+}
+
+#[tokio::test]
 async fn generation_opens_the_example_week_at_sunday_release() {
     use chrono::TimeZone;
     let pool = test_pool().await;

@@ -14,6 +14,8 @@ pub struct Slot {
     pub map_url: String,
     pub max_players: usize,
     pub max_waitlist: usize,
+    /// Length of the game in minutes. See [`DURATION_MINUTES`].
+    pub duration_minutes: i64,
     pub players: Vec<RosterEntry>,
     pub waitlist: Vec<RosterEntry>,
 }
@@ -31,6 +33,9 @@ impl RosterEntry {
         *user_id == Some(self.user_id)
     }
 }
+
+/// The allowed game length in minutes. New schedules default to 120.
+pub const DURATION_MINUTES: std::ops::RangeInclusive<i64> = 15..=600;
 
 fn contains_user(entries: &[RosterEntry], user_id: i64) -> bool {
     entries.iter().any(|entry| entry.user_id == user_id)
@@ -192,6 +197,12 @@ impl Slot {
     pub(crate) fn local_start(&self) -> Option<DateTime<Tz>> {
         self.starts_at.map(|time| time.with_timezone(&Berlin))
     }
+
+    /// Returns the end time in Berlin time.
+    pub(crate) fn local_end(&self) -> Option<DateTime<Tz>> {
+        self.local_start()?
+            .checked_add_signed(chrono::TimeDelta::try_minutes(self.duration_minutes)?)
+    }
 }
 
 /// A member as selected by the `user_id` cookie.
@@ -224,6 +235,7 @@ mod tests {
             map_url: String::new(),
             max_players: 1,
             max_waitlist: 1,
+            duration_minutes: 120,
             players: vec![RosterEntry {
                 user_id: 1,
                 name: "Alex".into(),
@@ -259,11 +271,11 @@ mod tests {
             .with_timezone(&chrono::Utc);
         let local = |value| slot(value).local_start().unwrap();
         assert_eq!(
-            Locale::De.relative_time(local("2030-03-25T19:00:00Z"), now),
+            Locale::De.relative_time(local("2030-03-25T19:00:00Z"), None, now),
             "Mo., 25.03.2030 · 20:00 Uhr"
         );
         assert_eq!(
-            Locale::De.relative_time(local("2030-04-01T18:00:00Z"), now),
+            Locale::De.relative_time(local("2030-04-01T18:00:00Z"), None, now),
             "Mo., 01.04.2030 · 20:00 Uhr"
         );
         let weeks = group_slots(vec![

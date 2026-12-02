@@ -115,11 +115,18 @@ test('admin can edit a game and the recurring release setting', async ({ page, c
   const original = await venue.inputValue();
   await venue.fill(`${original} test`);
   await page.getByLabel('Maps link (optional)').fill('https://example.com/game-map');
+  const start = await page.getByLabel('Time', { exact: true }).inputValue();
+  await expect(page.getByLabel('Length in minutes')).toHaveValue('120');
+  await page.getByLabel('Length in minutes').fill('105');
+  const [hours, minutes] = start.split(':').map(Number);
+  const endMinutes = (hours * 60 + minutes + 105) % (24 * 60);
+  const end = `${String(Math.floor(endMinutes / 60)).padStart(2, '0')}:${String(endMinutes % 60).padStart(2, '0')}`;
   const keep = page.getByLabel('Keep all bookings');
   if (await keep.count()) await keep.check();
   await page.getByRole('button', { name: 'Save game' }).click();
   await expect(page).toHaveURL(/\/slots$/);
   await expect(page.getByText('Changed game').first()).toBeVisible();
+  await expect(page.getByRole('heading', { level: 3, name: `${start}–${end}` })).toHaveCount(1);
   const map = page.getByRole('link', { name: `${original} test (opens map in a new tab)` });
   await expect(map).toHaveAttribute('href', 'https://example.com/game-map');
   await expect(map).toHaveAttribute('target', '_blank');
