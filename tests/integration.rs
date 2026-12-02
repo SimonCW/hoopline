@@ -1417,7 +1417,7 @@ async fn get_slots_fragment_reflects_selected_user_from_cookie() {
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = response_body_string(response).await;
-    assert!(body.contains("identity-name\">Alex"));
+    assert!(body.contains("identity-name\" title=\"Alex\">Alex"));
     assert!(body.contains("Cancel"));
 }
 
@@ -1511,7 +1511,7 @@ async fn post_users_select_sets_cookie_and_persists_identity() {
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = response_body_string(response).await;
-    assert!(body.contains("identity-name\">Ben"));
+    assert!(body.contains("identity-name\" title=\"Ben\">Ben"));
 }
 
 #[tokio::test]

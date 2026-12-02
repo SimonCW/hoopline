@@ -153,6 +153,40 @@ test('compact overview header shows the brand above a highlighted member greetin
   await expect(header.locator('.member-greeting > strong')).toHaveText(name);
 });
 
+test('header buttons do not wrap and the name pill stays on one line', async ({ page }) => {
+  const name = await createMember(page);
+  const header = page.locator('#user-selector');
+  const refresh = header.getByRole('button', { name: 'Refresh slots' });
+  await expect(refresh).toHaveAttribute('title', 'Refresh slots');
+  await expect(header.locator('.identity-name')).toHaveAttribute('title', name);
+  for (const width of [320, 390, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    const layout = await header.evaluate(element => {
+      const lineHeight = node => parseFloat(getComputedStyle(node).lineHeight);
+      const pill = element.querySelector('.identity-name');
+      return {
+        buttons: [...element.querySelectorAll('.btn')].map(button => {
+          const label = [...button.childNodes].find(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim());
+          const range = document.createRange();
+          if (label) range.selectNodeContents(label);
+          return { height: button.getBoundingClientRect().height, lines: label ? range.getClientRects().length : 1 };
+        }),
+        pillLines: pill.getClientRects().length,
+        pillHeight: pill.getBoundingClientRect().height,
+        pillLineHeight: lineHeight(pill),
+      };
+    });
+    for (const button of layout.buttons) {
+      expect(button.height).toBeGreaterThanOrEqual(44);
+      expect(button.lines).toBe(1);
+    }
+    expect(layout.pillLines).toBe(1);
+    expect(layout.pillHeight).toBeLessThan(layout.pillLineHeight * 2);
+  }
+  const icon = await refresh.boundingBox();
+  expect(icon.width).toBeLessThanOrEqual(48);
+});
+
 test('phone widths, long names, touch targets and keyboard selection', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByTestId('slot-card')).toHaveCount(0);

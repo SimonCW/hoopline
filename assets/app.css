@@ -21,7 +21,7 @@ button, summary { cursor: pointer; }
 a { color: var(--accent); }
 :focus-visible { outline: 3px solid #1459b7; outline-offset: 4px; }
 [tabindex="-1"]:focus { outline: 3px solid #1459b7; outline-offset: 3px; }
-.app-shell { max-width: 70rem; margin: auto; padding: 1rem; }
+.app-shell { max-width: 70rem; margin: auto; padding: .75rem 1rem 1rem; }
 .card { background: white; border: 1px solid #d9e2dd; border-radius: 1rem; padding: 1rem; }
 .welcome-shell { max-width: 28rem; margin: 8svh auto 2rem; }
 .welcome-shell:has(.install-banner:not([hidden])) { margin-top: 0; }
@@ -35,19 +35,21 @@ a { color: var(--accent); }
 .welcome-intro { color: var(--muted); margin: .5rem 0 1rem; }
 .welcome-card .identity-form { gap: .75rem; }
 .welcome-card .btn { width: 100%; }
-.identity-bar { margin-bottom: .75rem; }
+.identity-bar { margin-bottom: .25rem; }
 .brand { display: flex; align-items: center; gap: .35rem; }
 .brand img { width: 1.5rem; height: auto; flex-shrink: 0; }
 .welcome-card .brand img { width: 3.5rem; }
 .brand-row, .identity-summary { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
-.brand-row { margin-bottom: .5rem; }
-.brand-row h1 { min-width: 0; }
+.brand-row { margin-bottom: .25rem; }
+.brand-row h1 { min-width: 0; line-height: 1.2; }
 .brand-row form, .identity-summary > .btn { flex-shrink: 0; }
-.brand-row .btn, .identity-summary > .btn, .admin-entry .btn { width: 7.5rem; min-height: 48px; padding: .5rem .65rem; font-size: .85rem; }
+/* Header buttons size to their content, so no label wraps. */
+.brand-row .btn, .identity-summary > .btn { min-height: 44px; padding: .5rem .75rem; font-size: .85rem; white-space: nowrap; }
+.identity-summary > .btn-icon { width: 44px; padding: 0; }
 .member-greeting { min-width: 0; color: var(--muted); font-size: .9rem; }
-.member-greeting .identity-name { padding: .2rem .5rem; border-radius: .4rem; background: #dceee4; color: #104e36; font-size: 1rem; font-weight: 750; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
-#refresh-slots { gap: .4rem; }
-.refresh-icon { width: 1rem; height: 1rem; flex-shrink: 0; }
+/* The name pill never splits. A long name ends with an ellipsis; the title shows it in full. */
+.member-greeting .identity-name { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; padding: .2rem .5rem; border-radius: .4rem; background: #dceee4; color: #104e36; font-size: 1rem; font-weight: 750; overflow-wrap: normal; }
+.refresh-icon { width: 1.15rem; height: 1.15rem; flex-shrink: 0; }
 body:has(#slots-content[aria-busy="true"], #slots-content.htmx-settling) .refresh-icon { color: var(--accent); animation: refresh-spin .85s linear infinite; }
 @keyframes refresh-spin { to { transform: rotate(360deg); } }
 .name-search { position: relative; }
@@ -73,7 +75,8 @@ input[type="checkbox"] { width: auto; min-height: auto; }
 .btn:disabled { cursor: default; background: #dce3de; border-color: #a3b2a8; color: #4a5d53; }
 .btn-small { min-height: 44px; padding: .5rem .65rem; font-size: .85rem; }
 .admin-entry { display: flex; justify-content: flex-end; }
-.week-heading { margin: 1.5rem 0 .75rem; color: #3b5147; }
+.week-heading { margin: 1.5rem 0 .5rem; line-height: 1.3; color: #3b5147; }
+.slot-week:first-of-type .week-heading { margin-top: .25rem; }
 .slot-grid { display: grid; gap: 1rem; }
 .slot-card { min-width: 0; }
 .slot-heading { display: flex; flex-direction: column; align-items: start; gap: .7rem; }
