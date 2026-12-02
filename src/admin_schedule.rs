@@ -2,9 +2,9 @@
 
 use askama::Template;
 use axum::{
-    Form,
+    Extension, Form,
     extract::{Path, State},
-    http::HeaderMap,
+    http::{HeaderMap, header},
     response::{Html, Response},
 };
 use chrono::{NaiveTime, Timelike};
@@ -17,7 +17,7 @@ use crate::{
     identity::{AdminIdentity, current_user_from_headers},
     identity_redirect,
     models::UserIdentity,
-    scheduling, themes,
+    push, scheduling, themes,
 };
 
 struct Schedule {
@@ -86,17 +86,61 @@ pub(crate) async fn page(
     render(&pool, lang, &user, String::new()).await
 }
 
+/// Accepts only a request that the browser marks as same-origin.
+///
+/// `SameSite=Lax` cookies do not stop other apps on the same site, and
+/// `*.hostim.app` is not a public suffix. Browsers send `Sec-Fetch-Site`.
+/// Without it, the `Origin` header must match the request host or the
+/// configured `APP_ORIGIN`. A request with neither header is rejected.
+fn check_same_origin(headers: &HeaderMap, config: &push::Config) -> Result<(), AppError> {
+    let rejected = AppError::Forbidden(Problem::BadOrigin);
+    if let Some(site) = headers.get("sec-fetch-site") {
+        return if site == "same-origin" {
+            Ok(())
+        } else {
+            Err(rejected)
+        };
+    }
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    let (Some(origin), None) = (origins.next(), origins.next()) else {
+        return Err(rejected);
+    };
+    let origin = origin
+        .to_str()
+        .map_err(|_| AppError::Forbidden(Problem::BadOrigin))?;
+    if config.origin.as_deref() == Some(origin) {
+        return Ok(());
+    }
+    let authority = url::Url::parse(origin).ok().and_then(|url| {
+        let host = url.host_str()?.to_owned();
+        Some(match url.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host,
+        })
+    });
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok());
+    match (authority, host) {
+        (Some(authority), Some(host)) if authority.eq_ignore_ascii_case(host) => Ok(()),
+        _ => Err(rejected),
+    }
+}
+
 /// Creates released games now and shows the schedule page with the report.
 ///
 /// This is a normal form post, so it cannot send the `X-Hoopline-User`
 /// header. The form sends the displayed member ID as `user_id` instead. A
 /// missing or different ID returns the same conflict as a stale HTMX request.
+/// That ID is a stale-page check, not a CSRF token; see `check_same_origin`.
 pub(crate) async fn generate(
     State(pool): State<SqlitePool>,
+    Extension(push_config): Extension<push::Config>,
     lang: Language,
     headers: HeaderMap,
     Form(form): Form<GenerateForm>,
 ) -> Result<Html<String>, AppError> {
+    check_same_origin(&headers, &push_config)?;
     let user = admin_user(&pool, &headers).await?;
     let displayed = form.user_id.and_then(|value| value.parse::<i64>().ok());
     if displayed != Some(user.id) {

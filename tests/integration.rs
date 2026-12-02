@@ -1326,6 +1326,7 @@ async fn manual_generation_reports_conflicting_linked_game() {
             Request::builder()
                 .method("POST")
                 .uri("/admin/slots/generate")
+                .header("sec-fetch-site", "same-origin")
                 .header(header::COOKIE, "user_id=1; admin_session=test-session")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::from("user_id=1"))
@@ -1855,6 +1856,7 @@ async fn post_admin_generate_slots_rejects_non_admin() {
             Request::builder()
                 .method("POST")
                 .uri("/admin/slots/generate")
+                .header("sec-fetch-site", "same-origin")
                 .header(header::COOKIE, "user_id=2")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::from("user_id=2"))
@@ -1879,6 +1881,7 @@ async fn post_admin_generate_slots_rejects_a_stale_page_member() {
                 Request::builder()
                     .method("POST")
                     .uri("/admin/slots/generate")
+                    .header("sec-fetch-site", "same-origin")
                     .header(header::COOKIE, "user_id=1; admin_session=test-session")
                     .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                     .body(Body::from(body))
@@ -1893,6 +1896,84 @@ async fn post_admin_generate_slots_rejects_a_stale_page_member() {
         .await
         .unwrap();
     assert_eq!(after, before);
+}
+
+async fn generate_with_headers(pool: &sqlx::SqlitePool, headers: &[(&str, &str)]) -> StatusCode {
+    let mut request = Request::builder()
+        .method("POST")
+        .uri("/admin/slots/generate")
+        .header(header::COOKIE, "user_id=1; admin_session=test-session")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    app_with_pool(pool.clone())
+        .oneshot(request.body(Body::from("user_id=1")).unwrap())
+        .await
+        .unwrap()
+        .status()
+}
+
+#[tokio::test]
+async fn generate_rejects_cross_site_and_unmarked_posts() {
+    let pool = test_pool().await;
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM slots")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    for headers in [
+        &[("sec-fetch-site", "cross-site")][..],
+        // Another app on the same registrable domain, such as another *.hostim.app app.
+        &[("sec-fetch-site", "same-site")][..],
+        &[("sec-fetch-site", "none")][..],
+        // A same-origin Origin does not override a cross-site Sec-Fetch-Site.
+        &[
+            ("sec-fetch-site", "cross-site"),
+            ("host", "hoopline.test"),
+            ("origin", "https://hoopline.test"),
+        ][..],
+        &[
+            ("host", "hoopline.test"),
+            ("origin", "https://other.hostim.app"),
+        ][..],
+        &[("host", "hoopline.test"), ("origin", "null")][..],
+        &[("host", "hoopline.test")][..],
+        &[][..],
+    ] {
+        assert_eq!(
+            generate_with_headers(&pool, headers).await,
+            StatusCode::FORBIDDEN,
+            "{headers:?}"
+        );
+    }
+    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM slots")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(after, before);
+}
+
+#[tokio::test]
+async fn generate_accepts_same_origin_posts() {
+    let pool = test_pool().await;
+    for headers in [
+        &[("sec-fetch-site", "same-origin")][..],
+        // Older browsers without Fetch Metadata: Origin must match Host.
+        &[
+            ("host", "hoopline.test"),
+            ("origin", "https://hoopline.test"),
+        ][..],
+        &[
+            ("host", "localhost:5050"),
+            ("origin", "http://localhost:5050"),
+        ][..],
+    ] {
+        assert_eq!(
+            generate_with_headers(&pool, headers).await,
+            StatusCode::OK,
+            "{headers:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1940,6 +2021,7 @@ async fn post_admin_generate_slots_creates_future_slots() {
             Request::builder()
                 .method("POST")
                 .uri("/admin/slots/generate")
+                .header("sec-fetch-site", "same-origin")
                 .header(header::COOKIE, "user_id=1; admin_session=test-session")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::from("user_id=1"))
@@ -2463,6 +2545,7 @@ async fn stale_displayed_identity_cannot_change_bookings_or_generate_slots() {
                     .uri(uri)
                     .header(header::COOKIE, cookie)
                     .header("x-hoopline-user", displayed_id)
+                    .header("sec-fetch-site", "same-origin")
                     // A plain form post sends the displayed ID as a field.
                     .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                     .body(Body::from(format!("user_id={displayed_id}")))
@@ -2511,6 +2594,7 @@ async fn missing_or_invalid_displayed_identity_cannot_modify_bookings() {
                 .method("POST")
                 .uri(uri)
                 .header(header::COOKIE, cookie)
+                .header("sec-fetch-site", "same-origin")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
             let mut body = String::new();
             if let Some(id) = displayed {
