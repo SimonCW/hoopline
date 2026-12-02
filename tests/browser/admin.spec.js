@@ -184,6 +184,27 @@ test('password controls admin access and leave keeps the member', async ({ page,
   await expect(page.getByText('admin access required')).toBeVisible();
 });
 
+test('members find Admin UI in the footer and admins see Leave Admin at the top', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await context.addCookies([{ name: 'user_id', value: '1', url: baseURL }]);
+  await page.goto('/slots');
+  const adminLink = page.getByRole('link', { name: 'Admin UI' });
+  await expect(adminLink).toHaveCount(1);
+  await expect(page.locator('footer').getByRole('link', { name: 'Admin UI' })).toHaveCount(1);
+  await expect(page.locator('#slots-content').getByRole('link', { name: 'Admin UI' })).toHaveCount(0);
+  const firstCard = await page.getByTestId('slot-card').first().boundingBox();
+  expect(firstCard.y).toBeLessThan(150);
+  await enterAdmin(page);
+  await expect(page.getByRole('link', { name: 'Admin UI' })).toHaveCount(0);
+  const bar = page.locator('.admin-bar');
+  await expect(bar).toContainText('Admin mode');
+  const leave = bar.getByRole('button', { name: 'Leave Admin' });
+  await expect(leave).toBeInViewport();
+  const box = await leave.boundingBox();
+  expect(box.y + box.height).toBeLessThanOrEqual(844);
+  expect(box.height).toBeGreaterThanOrEqual(44);
+});
+
 test('a stale password form cannot change the newly selected member', async ({ page, context, baseURL }) => {
   await context.addCookies([{ name: 'user_id', value: '1', url: baseURL }]);
   await page.goto('/admin/login');

@@ -143,7 +143,7 @@ to another device, but does not prevent impersonation.
 
 ### Admin mode
 
-- Every member can open **Admin UI** and enter the shared admin password. A successful login adds `| Admin` to the selected name and opens admin mode. **Leave Admin** returns to member view and ends the admin session without changing bookings. The session also ends on logout or name change and expires after 12 hours.
+- Every member can open **Admin UI** from the page footer and enter the shared admin password. A successful login adds `| Admin` to the selected name and opens admin mode. Admin mode shows an **Admin mode** bar above the games. Its **Leave Admin** button returns to member view and ends the admin session without changing bookings. The session also ends on logout or name change and expires after 12 hours.
 - The existing database admin flag does not grant access. Member name selection is still not authenticated. Admin actions require the separate admin session. Five failed password attempts temporarily block admin login for that member for 15 minutes. This limit does not prevent guessing across member names; use a strong password and external rate limiting.
 - Admins can add or remove members and reorder the waitlist. Removing a player promotes the first waiting member. Adding a player ahead of the waitlist is an explicit override. These roster controls also work for games that already started. The activity log records each admin roster change and game edit with the admin as actor.
 - **Edit this game** changes one occurrence. When bookings exist, the admin must choose whether to keep or clear them. Clearing removes players and waitlist members without notifications.

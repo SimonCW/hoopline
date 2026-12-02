@@ -11,3 +11,4 @@
     data-failed="{{ lang.text.alerts_setup_failed }}"></div>
 {% include "slots_content.html" %}
 {% endblock %}
+{% block footer_admin %}{% if !current_user_is_admin %}<p class="footer-admin"><a href="/admin/login">{{ lang.text.admin_ui }}</a></p>{% endif %}{% endblock %}
