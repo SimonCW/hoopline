@@ -20,6 +20,7 @@ pub(crate) enum ActivityKind {
     AdminMoved,
     AdminPromoted,
     AdminAutoPromoted,
+    AdminGameEdited,
 }
 
 impl ActivityKind {
@@ -33,6 +34,7 @@ impl ActivityKind {
             Self::AdminMoved => "admin.moved",
             Self::AdminPromoted => "admin.promoted",
             Self::AdminAutoPromoted => "admin.auto_promoted",
+            Self::AdminGameEdited => "admin.game_edited",
         }
     }
 }
@@ -56,6 +58,14 @@ pub(crate) struct BookingDetails {
     pub extra: ExtraDetails,
 }
 
+/// Explains an admin removal that was not a single removal.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RemovalReason {
+    /// The admin changed the game time or venue and cleared all bookings.
+    GameEditClear,
+}
+
 /// Fields that only some kinds record. Absent fields are not written.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct ExtraDetails {
@@ -65,6 +75,9 @@ pub(crate) struct ExtraDetails {
     /// `admin.moved`: the waitlist position after the swap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to_position: Option<i64>,
+    /// `admin.removed`: set when a game edit cleared all bookings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<RemovalReason>,
 }
 
 pub(crate) struct BookingActivity {
@@ -152,6 +165,61 @@ pub(crate) async fn record_booking_at(
     .bind(starts_at.with_timezone(&Berlin).date_naive().to_string())
     .bind(row.try_get::<String, _>("venue")?)
     .bind(details)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+/// The admin's choice for existing bookings when a game moves.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BookingsChoice {
+    Keep,
+    Clear,
+}
+
+/// Details of an `admin.game_edited` row. Times use UTC with microseconds.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct GameEditDetails {
+    pub old_starts_at: String,
+    pub new_starts_at: String,
+    pub old_venue: String,
+    pub new_venue: String,
+    pub old_map_url: String,
+    pub new_map_url: String,
+    /// `None` when the edit did not need a choice, for example a map-link-only change.
+    pub bookings: Option<BookingsChoice>,
+}
+
+/// Records one `admin.game_edited` row after the game row has its new values.
+///
+/// A game edit has no single member subject, so the subject is the admin.
+pub(crate) async fn record_game_edit(
+    tx: &mut Transaction<'_, Sqlite>,
+    admin_user_id: i64,
+    slot_id: i64,
+    new_starts_at: DateTime<Utc>,
+    details: &GameEditDetails,
+    now: DateTime<Utc>,
+) -> Result<i64, sqlx::Error> {
+    let json =
+        serde_json::to_string(details).map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
+    sqlx::query_scalar(
+        "INSERT INTO activity_log
+         (occurred_at, occurred_local_date, kind, actor_user_id, actor_name, subject_user_id, subject_name,
+          slot_id, slot_starts_at, slot_local_date, venue, details)
+         SELECT ?, ?, ?, u.id, u.name, u.id, u.name, ?, ?, ?, ?, ?
+         FROM users u WHERE u.id = ?
+         RETURNING id",
+    )
+    .bind(now.to_rfc3339_opts(SecondsFormat::Micros, true))
+    .bind(now.with_timezone(&Berlin).date_naive().to_string())
+    .bind(ActivityKind::AdminGameEdited.as_str())
+    .bind(slot_id)
+    .bind(new_starts_at.to_rfc3339_opts(SecondsFormat::Micros, true))
+    .bind(new_starts_at.with_timezone(&Berlin).date_naive().to_string())
+    .bind(&details.new_venue)
+    .bind(json)
+    .bind(admin_user_id)
     .fetch_one(&mut **tx)
     .await
 }

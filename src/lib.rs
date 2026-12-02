@@ -340,10 +340,10 @@ async fn admin_edit_game(
     if venue.is_empty() || venue.chars().count() > 120 {
         return Err(AppError::BadRequest(Problem::BadVenue));
     }
-    let clear_bookings = match form.bookings.as_deref() {
+    let bookings = match form.bookings.as_deref() {
         None => None,
-        Some("keep") => Some(false),
-        Some("clear") => Some(true),
+        Some("keep") => Some(db::BookingsChoice::Keep),
+        Some("clear") => Some(db::BookingsChoice::Clear),
         Some(_) => {
             return Err(AppError::BadRequest(Problem::ChooseBookingAction));
         }
@@ -357,7 +357,7 @@ async fn admin_edit_game(
             datetime,
             venue: venue.into(),
             map_url: validate_map_url(form.map_url.as_deref())?,
-            clear_bookings,
+            bookings,
         },
     )
     .await?;

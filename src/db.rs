@@ -6,7 +6,10 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow};
 use sqlx::{Row, SqlitePool};
 
 use crate::{
-    activity::{ActivityKind, BookingActivity, ExtraDetails, record_booking_at},
+    activity::{
+        ActivityKind, BookingActivity, ExtraDetails, GameEditDetails, RemovalReason,
+        record_booking_at, record_game_edit,
+    },
     error::{AppError, Problem},
     i18n::Locale,
     models::{RosterEntry, Slot, UserIdentity},
@@ -162,6 +165,7 @@ pub(crate) async fn admin_move_waiter(
             extra: ExtraDetails {
                 from_position: Some(position),
                 to_position: Some(other),
+                ..ExtraDetails::default()
             },
             ..BookingActivity::new(ActivityKind::AdminMoved, admin_user_id, user_id, slot_id)
         },
@@ -173,23 +177,27 @@ pub(crate) async fn admin_move_waiter(
     Ok(())
 }
 
+pub(crate) use crate::activity::BookingsChoice;
+
 pub(crate) struct GameEdit {
     pub slot_id: i64,
     pub revision: i64,
     pub datetime: DateTime<Utc>,
     pub venue: String,
     pub map_url: Option<String>,
-    pub clear_bookings: Option<bool>,
+    /// What happens to existing bookings when the time or venue changes.
+    pub bookings: Option<BookingsChoice>,
 }
 
 pub(crate) async fn edit_game(
     pool: &SqlitePool,
-    _admin_user_id: i64,
+    admin_user_id: i64,
     edit: &GameEdit,
 ) -> Result<(), AppError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     checked_admin_slot(&mut tx, edit.slot_id, edit.revision).await?;
-    if edit.datetime <= crate::clock::now() {
+    let now = crate::clock::now();
+    if edit.datetime <= now {
         return Err(AppError::BadRequest(Problem::PastGameTime));
     }
     let row = sqlx::query("SELECT datetime, venue, map_url, schedule_id FROM slots WHERE id = ?")
@@ -202,16 +210,27 @@ pub(crate) async fn edit_game(
     let map_url = edit.map_url.as_deref().unwrap_or(&old_map_url);
     let old = DateTime::parse_from_rfc3339(&old_datetime)
         .map_err(|_| AppError::BadRequest(Problem::InvalidExistingTime))?;
-    if old.with_timezone(&Utc) <= crate::clock::now() {
+    let old = old.with_timezone(&Utc);
+    if old <= now {
         return Err(AppError::BadRequest(Problem::GameStarted));
     }
-    if old.with_timezone(&Utc) == edit.datetime && old_venue == edit.venue {
+    let mut details = GameEditDetails {
+        old_starts_at: old.to_rfc3339_opts(SecondsFormat::Micros, true),
+        new_starts_at: edit.datetime.to_rfc3339_opts(SecondsFormat::Micros, true),
+        old_venue: old_venue.clone(),
+        new_venue: edit.venue.clone(),
+        old_map_url: old_map_url.clone(),
+        new_map_url: map_url.to_owned(),
+        bookings: None,
+    };
+    if old == edit.datetime && old_venue == edit.venue {
         if old_map_url != map_url {
             sqlx::query("UPDATE slots SET map_url = ?, revision = revision + 1 WHERE id = ?")
                 .bind(map_url)
                 .bind(edit.slot_id)
                 .execute(&mut *tx)
                 .await?;
+            record_game_edit(&mut tx, admin_user_id, edit.slot_id, old, &details, now).await?;
             tx.commit().await?;
         }
         return Ok(());
@@ -220,7 +239,7 @@ pub(crate) async fn edit_game(
         .bind(edit.slot_id)
         .fetch_one(&mut *tx)
         .await?;
-    if count > 0 && edit.clear_bookings.is_none() {
+    if count > 0 && edit.bookings.is_none() {
         return Err(AppError::BadRequest(Problem::ChooseBookingAction));
     }
     let collision: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM slots WHERE id != ? AND venue = ? AND julianday(datetime) = julianday(?))")
@@ -238,16 +257,58 @@ pub(crate) async fn edit_game(
         .execute(&mut *tx)
         .await?;
     }
-    if edit.clear_bookings == Some(true) {
-        sqlx::query("DELETE FROM bookings WHERE slot_id = ?")
-            .bind(edit.slot_id)
-            .execute(&mut *tx)
-            .await?;
+    details.bookings = edit.bookings;
+    if edit.bookings == Some(BookingsChoice::Clear) {
+        clear_bookings_for_edit(&mut tx, admin_user_id, edit.slot_id, now).await?;
     }
     sqlx::query("UPDATE slots SET datetime = ?, venue = ?, map_url = ?, is_override = 1, revision = revision + 1 WHERE id = ?")
         .bind(edit.datetime.to_rfc3339_opts(SecondsFormat::Secs, true))
         .bind(&edit.venue).bind(map_url).bind(edit.slot_id).execute(&mut *tx).await?;
+    record_game_edit(
+        &mut tx,
+        admin_user_id,
+        edit.slot_id,
+        edit.datetime,
+        &details,
+        now,
+    )
+    .await?;
     tx.commit().await?;
+    Ok(())
+}
+
+/// Removes every booking of a moved game and logs one `admin.removed` row per member.
+async fn clear_bookings_for_edit(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    admin_user_id: i64,
+    slot_id: i64,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    // One row per member, so a member can find who removed them.
+    let members: Vec<i64> = sqlx::query_scalar(
+        "SELECT user_id FROM bookings WHERE slot_id = ? ORDER BY is_waitlist, position",
+    )
+    .bind(slot_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    for member in members {
+        record_booking_at(
+            tx,
+            BookingActivity {
+                extra: ExtraDetails {
+                    reason: Some(RemovalReason::GameEditClear),
+                    ..ExtraDetails::default()
+                },
+                ..BookingActivity::new(ActivityKind::AdminRemoved, admin_user_id, member, slot_id)
+            },
+            now,
+        )
+        .await?;
+    }
+    sqlx::query("DELETE FROM bookings WHERE slot_id = ?")
+        .bind(slot_id)
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 

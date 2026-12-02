@@ -2,7 +2,8 @@ use chrono::{DateTime, Utc};
 use sqlx::{Row, SqlitePool};
 
 use super::{
-    ActivityKind, BookingActivity, BookingDetails, BookingList, ExtraDetails, record_booking_at,
+    ActivityKind, BookingActivity, BookingDetails, BookingList, BookingsChoice, ExtraDetails,
+    GameEditDetails, RemovalReason, record_booking_at,
 };
 use crate::db::{self, CancelOutcome, SignupOutcome};
 
@@ -420,11 +421,11 @@ async fn documented_query_counts_only_game_day_player_cancellations_within_two_h
 
 const ADMIN: i64 = 4;
 
-/// Returns `(id, kind, actor, actor_name, subject, subject_name, details)` in log order.
+/// Returns `(id, kind, actor, actor_name, subject, subject_name, details)` of booking rows in log order.
 async fn logged(pool: &SqlitePool) -> Vec<(i64, String, i64, String, i64, String, BookingDetails)> {
     sqlx::query(
         "SELECT id, kind, actor_user_id, actor_name, subject_user_id, subject_name, details
-         FROM activity_log ORDER BY id",
+         FROM activity_log WHERE kind != 'admin.game_edited' ORDER BY id",
     )
     .fetch_all(pool)
     .await
@@ -558,6 +559,7 @@ async fn admin_move_records_both_positions_after_the_swap() {
         ExtraDetails {
             from_position: Some(2),
             to_position: Some(1),
+            ..ExtraDetails::default()
         }
     );
     let json: String =
@@ -823,4 +825,206 @@ async fn admin_self_removal_on_game_day_is_not_a_member_cancellation() {
         .await
         .unwrap();
     assert!(!progress(&pool).await.iter().any(|(user, _)| *user == ADMIN));
+}
+
+fn game_edit(revision: i64, datetime: &str, map_url: Option<&str>) -> db::GameEdit {
+    db::GameEdit {
+        slot_id: 1,
+        revision,
+        datetime: datetime.parse().unwrap(),
+        venue: "Court".into(),
+        map_url: map_url.map(Into::into),
+        bookings: None,
+    }
+}
+
+async fn game_edits(pool: &SqlitePool) -> Vec<(i64, i64, String, String, String, GameEditDetails)> {
+    sqlx::query(
+        "SELECT actor_user_id, subject_user_id, subject_name, slot_starts_at, venue, details
+         FROM activity_log WHERE kind = 'admin.game_edited' ORDER BY id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+    .iter()
+    .map(|row| {
+        (
+            row.get("actor_user_id"),
+            row.get("subject_user_id"),
+            row.get("subject_name"),
+            row.get("slot_starts_at"),
+            row.get("venue"),
+            serde_json::from_str(&row.get::<String, _>("details")).unwrap(),
+        )
+    })
+    .collect()
+}
+
+#[tokio::test]
+async fn time_change_that_keeps_bookings_records_one_game_edit() {
+    let pool = fixture().await;
+    db::signup_for_slot(&pool, 1, 1).await.unwrap();
+    db::edit_game(
+        &pool,
+        ADMIN,
+        &db::GameEdit {
+            venue: "New court".into(),
+            bookings: Some(BookingsChoice::Keep),
+            ..game_edit(1, "2099-07-02T18:00:00Z", None)
+        },
+    )
+    .await
+    .unwrap();
+    let edits = game_edits(&pool).await;
+    assert_eq!(edits.len(), 1);
+    let (actor, subject, subject_name, starts_at, venue, details) = &edits[0];
+    // A game has no single member subject, so the admin is the subject.
+    assert_eq!(
+        (*actor, *subject, subject_name.as_str()),
+        (ADMIN, ADMIN, "Admin")
+    );
+    assert_eq!(starts_at, "2099-07-02T18:00:00.000000Z");
+    assert_eq!(venue, "New court");
+    assert_eq!(
+        details,
+        &GameEditDetails {
+            old_starts_at: "2099-07-01T22:30:00.000000Z".into(),
+            new_starts_at: "2099-07-02T18:00:00.000000Z".into(),
+            old_venue: "Court".into(),
+            new_venue: "New court".into(),
+            old_map_url: String::new(),
+            new_map_url: String::new(),
+            bookings: Some(BookingsChoice::Keep),
+        }
+    );
+    let json: String =
+        sqlx::query_scalar("SELECT details FROM activity_log WHERE kind = 'admin.game_edited'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(json.contains(r#""bookings":"keep""#), "{json}");
+    assert_eq!(count(&pool).await, 2);
+    assert_eq!(roster(&pool).await.0, vec![1]);
+}
+
+#[tokio::test]
+async fn time_change_that_clears_bookings_records_each_removed_member() {
+    let pool = fixture().await;
+    db::signup_for_slot(&pool, 1, 1).await.unwrap();
+    db::signup_for_slot(&pool, 1, 2).await.unwrap();
+    db::edit_game(
+        &pool,
+        ADMIN,
+        &db::GameEdit {
+            bookings: Some(BookingsChoice::Clear),
+            ..game_edit(2, "2099-07-02T18:00:00Z", None)
+        },
+    )
+    .await
+    .unwrap();
+    let kinds: Vec<String> = sqlx::query_scalar("SELECT kind FROM activity_log ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        kinds,
+        [
+            "booking.signed_up",
+            "booking.signed_up",
+            "admin.removed",
+            "admin.removed",
+            "admin.game_edited"
+        ]
+    );
+    let rows = logged(&pool).await;
+    for (row, (member, list)) in rows[2..4]
+        .iter()
+        .zip([(1, BookingList::Players), (2, BookingList::Waitlist)])
+    {
+        assert_eq!((row.2, row.4), (ADMIN, member));
+        assert_eq!(row.6.list, list);
+        assert_eq!(row.6.extra.reason, Some(RemovalReason::GameEditClear));
+        // The removal keeps the time the member had booked.
+        let starts_at: String =
+            sqlx::query_scalar("SELECT slot_starts_at FROM activity_log WHERE id = ?")
+                .bind(row.0)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(starts_at, "2099-07-01T22:30:00.000000Z");
+    }
+    let json: String =
+        sqlx::query_scalar("SELECT details FROM activity_log WHERE kind = 'admin.removed' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(json.contains(r#""reason":"game_edit_clear""#), "{json}");
+    let edits = game_edits(&pool).await;
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].5.bookings, Some(BookingsChoice::Clear));
+    assert_eq!(roster(&pool).await.0, Vec::<i64>::new());
+    assert_eq!(member_kinds(&pool).await, 2);
+}
+
+#[tokio::test]
+async fn map_link_only_change_records_one_game_edit_without_a_booking_choice() {
+    let pool = fixture().await;
+    db::signup_for_slot(&pool, 1, 1).await.unwrap();
+    let link = "https://maps.example/court";
+    db::edit_game(
+        &pool,
+        ADMIN,
+        &game_edit(1, "2099-07-01T22:30:00Z", Some(link)),
+    )
+    .await
+    .unwrap();
+    let edits = game_edits(&pool).await;
+    assert_eq!(edits.len(), 1);
+    let details = &edits[0].5;
+    assert_eq!(details.old_starts_at, details.new_starts_at);
+    assert_eq!(details.old_venue, details.new_venue);
+    assert_eq!(
+        (details.old_map_url.as_str(), details.new_map_url.as_str()),
+        ("", link)
+    );
+    assert_eq!(details.bookings, None);
+    let json: String =
+        sqlx::query_scalar("SELECT details FROM activity_log WHERE kind = 'admin.game_edited'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(json.contains(r#""bookings":null"#), "{json}");
+
+    // An edit that changes nothing does not create a row.
+    db::edit_game(
+        &pool,
+        ADMIN,
+        &game_edit(2, "2099-07-01T22:30:00Z", Some(link)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(game_edits(&pool).await.len(), 1);
+}
+
+#[tokio::test]
+async fn activity_failure_rolls_back_a_game_edit() {
+    let pool = fixture().await;
+    db::signup_for_slot(&pool, 1, 1).await.unwrap();
+    sqlx::raw_sql(
+        "CREATE TRIGGER reject_game_edit BEFORE INSERT ON activity_log
+         WHEN NEW.kind = 'admin.game_edited'
+         BEGIN SELECT RAISE(ABORT, 'test failure'); END;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let edit = db::GameEdit {
+        bookings: Some(BookingsChoice::Clear),
+        ..game_edit(1, "2099-07-02T18:00:00Z", None)
+    };
+    assert!(db::edit_game(&pool, ADMIN, &edit).await.is_err());
+    let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
+    assert_eq!(slot.datetime, "2099-07-01T22:30:00Z");
+    assert_eq!(slot.player_ids(), vec![1]);
+    assert_eq!(count(&pool).await, 1);
 }
