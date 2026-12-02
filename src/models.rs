@@ -254,12 +254,16 @@ mod tests {
 
     #[test]
     fn dates_use_local_time_and_iso_week_year() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-02T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let local = |value| slot(value).local_start().unwrap();
         assert_eq!(
-            Locale::De.game_time(&slot("2030-03-25T19:00:00Z")),
+            Locale::De.relative_time(local("2030-03-25T19:00:00Z"), now),
             "Mo., 25.03.2030 · 20:00 Uhr"
         );
         assert_eq!(
-            Locale::De.game_time(&slot("2030-04-01T18:00:00Z")),
+            Locale::De.relative_time(local("2030-04-01T18:00:00Z"), now),
             "Mo., 01.04.2030 · 20:00 Uhr"
         );
         let weeks = group_slots(vec![

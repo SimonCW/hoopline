@@ -87,7 +87,7 @@ Press `q` in Bacon to stop it.
   and cleared bookings) do not send alerts. Check the roster for the current
   booking.
 - New games open every Sunday at 19:00 Berlin time for the week starting eight days later. For example, Sunday 8 November opens 16–22 November. Renewal runs every minute. Admins can change the shared Sunday release time.
-- New schedule times use `Europe/Berlin`, including daylight-saving changes. Dates show local times without a time-zone label.
+- New schedule times use `Europe/Berlin`, including daylight-saving changes. Dates show local times without a time-zone label. Game cards show "Today" or "Tomorrow" for those Berlin dates and a short date otherwise. The year appears only for games outside the current Berlin year.
 - Existing slots retain their stored instant and bookings after migration. Review legacy slot times separately; they are not silently moved. Generation does not create a duplicate for the same venue and local date.
 - Returning to the page refreshes slot state and the selected identity. **Refresh slots** updates them manually.
 - Booking actions are tied to the member shown on the page. If another tab changes the selected user, stale actions return an error without changing bookings. Refresh before trying again.
