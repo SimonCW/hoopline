@@ -3,17 +3,17 @@
     <p class="eyebrow">{{ lang.text.next_up }}</p>
     <h1 id="welcome-title" tabindex="-1"{% if lang.brand.is_slomos() %} class="brand"{% endif %}>{% if lang.brand.is_slomos() %}{% include "slomos_logo.html" %}{% endif %}{{ lang.brand.name() }}</h1>
     <p class="welcome-intro">{{ lang.text.welcome_intro }}</p>
-    <form action="/users/select" method="post" hx-post="/users/select" class="identity-form">
-        <input id="selected-user-id" name="selected_user_id" type="hidden" disabled>
+    <form action="/users/select" method="post" hx-post="/users/select" class="identity-form" data-name-search data-offer-new-member>
+        <input id="selected-user-id" name="selected_user_id" type="hidden" disabled data-search-value>
         <label for="existing-user">{{ lang.text.your_name }}</label>
         <div class="name-search">
-            <input id="existing-user" type="text" role="combobox" aria-autocomplete="list" aria-controls="member-matches" aria-expanded="false"
+            <input id="existing-user" data-search-input type="text" role="combobox" aria-autocomplete="list" aria-controls="member-matches" aria-expanded="false"
                 autocomplete="off" autocapitalize="words" spellcheck="false" maxlength="64" required placeholder="{{ lang.text.type_name }}" aria-describedby="identity-help search-status">
-            <ul id="member-matches" class="member-matches" role="listbox" aria-label="{{ lang.text.matching_members }}" hidden>
+            <ul id="member-matches" data-search-list class="member-matches" role="listbox" aria-label="{{ lang.text.matching_members }}" hidden>
                 {% for user in users %}<li id="member-option-{{ user.id }}" role="option" tabindex="-1" aria-selected="false" data-user-id="{{ user.id }}" data-name="{{ user.name }}" hidden>{{ user.name }}</li>{% endfor %}
             </ul>
         </div>
-        <p id="search-status" class="muted" role="status" aria-live="polite"
+        <p id="search-status" data-search-status class="muted" role="status" aria-live="polite"
             data-none="{{ lang.text.search_none }}" data-one="{{ lang.text.search_one }}"
             data-many="{{ lang.text.search_many }}" data-selected="{{ lang.text.search_selected }}"></p>
         <button id="use-name" type="submit" class="btn btn-primary">{{ lang.text.continue_label }}</button>

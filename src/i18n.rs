@@ -467,6 +467,12 @@ copybook! {
     add_a_member: "Add a member", "Mitglied hinzufügen";
     member: "Member", "Mitglied";
     select_member: "Select a member", "Mitglied auswählen";
+    admin_search_placeholder: "Type a member name", "Namen eingeben";
+    admin_search_none: "No matching members.", "Keine passenden Mitglieder.";
+    admin_search_one: "1 matching member.", "1 passendes Mitglied.";
+    admin_search_many: "{count} matching members.", "{count} passende Mitglieder.";
+    admin_search_selected: "{name} selected. Choose the list, then Add member.", "{name} ausgewählt. Wähle die Liste und dann „Mitglied hinzufügen“.";
+    admin_search_required: "Select a member from the suggestions.", "Wähle ein Mitglied aus den Vorschlägen.";
     list: "List", "Liste";
     override_waitlist: "Adding a player overrides the waitlist order.", "Wenn du jemanden zur Spielerliste hinzufügst, umgehst du die Reihenfolge der Warteliste.";
     auto_promote_admin: "A waitlisted member moves up automatically when a player is removed.", "Wenn du jemanden von der Spielerliste entfernst, rückt automatisch ein Mitglied von der Warteliste nach.";
