@@ -7,31 +7,72 @@ use axum::{
 };
 use sqlx::SqlitePool;
 
-use crate::{db::find_user_by_id, error::AppError, models::UserIdentity};
+use crate::{db::find_user_by_id, error::AppError, models::UserIdentity, origin, push};
+
+/// How the page told the server which member it shows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DisplayedBy {
+    /// HTMX sent the `X-Hoopline-User` header.
+    Header,
+    /// A plain form post sent the `as` query parameter, for example `?as=7`.
+    Query,
+}
 
 /// Identifies the displayed member after checking the request cookie.
 #[derive(Clone, Debug)]
-pub(crate) struct BookingIdentity(UserIdentity);
+pub(crate) struct BookingIdentity {
+    user: UserIdentity,
+    displayed_by: DisplayedBy,
+}
 
 impl BookingIdentity {
     pub(crate) fn id(&self) -> i64 {
-        self.0.id
+        self.user.id
     }
 
     pub(crate) fn has_admin_session(&self) -> bool {
-        self.0.has_admin_session
+        self.user.has_admin_session
     }
 
-    fn checked(user: UserIdentity, headers: &HeaderMap) -> Result<Self, AppError> {
-        let displayed_id = headers
-            .get("x-hoopline-user")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse::<i64>().ok());
-        if displayed_id != Some(user.id) {
+    /// Returns true for a plain form post, which expects a redirect instead of a fragment.
+    pub(crate) fn is_plain_form(&self) -> bool {
+        self.displayed_by == DisplayedBy::Query
+    }
+
+    /// Checks that the displayed member matches the cookie.
+    ///
+    /// HTMX sends the displayed ID in the `X-Hoopline-User` header. A plain
+    /// form post cannot send headers, so it sends `?as=<id>` and must also be
+    /// same-origin (see [`crate::origin`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns `403` for a cross-site plain post, and `409` when the displayed
+    /// ID is missing or differs from the cookie.
+    fn checked(user: UserIdentity, parts: &Parts) -> Result<Self, AppError> {
+        let (displayed_id, displayed_by) = if let Some(value) = parts.headers.get("x-hoopline-user")
+        {
+            (value.to_str().ok().map(str::to_owned), DisplayedBy::Header)
+        } else {
+            let config = parts
+                .extensions
+                .get::<push::Config>()
+                .cloned()
+                .unwrap_or_default();
+            origin::check_same_origin(&parts.headers, &config)?;
+            (query_value(parts.uri.query(), "as"), DisplayedBy::Query)
+        };
+        if displayed_id.and_then(|value| value.parse::<i64>().ok()) != Some(user.id) {
             return Err(AppError::IdentityChanged);
         }
-        Ok(Self(user))
+        Ok(Self { user, displayed_by })
     }
+}
+
+fn query_value(query: Option<&str>, name: &str) -> Option<String> {
+    url::form_urlencoded::parse(query?.as_bytes())
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.into_owned())
 }
 
 impl FromRequestParts<SqlitePool> for BookingIdentity {
@@ -44,7 +85,7 @@ impl FromRequestParts<SqlitePool> for BookingIdentity {
         let user = current_user_from_headers(pool, &parts.headers)
             .await?
             .ok_or(AppError::IdentityChanged)?;
-        Self::checked(user, &parts.headers)
+        Self::checked(user, parts)
     }
 }
 
@@ -60,6 +101,11 @@ impl AdminIdentity {
     pub(crate) fn admin_id(&self) -> crate::db::AdminId {
         crate::db::AdminId(self.id())
     }
+
+    /// Returns true for a plain form post, which expects a redirect instead of a fragment.
+    pub(crate) fn is_plain_form(&self) -> bool {
+        self.0.is_plain_form()
+    }
 }
 
 impl FromRequestParts<SqlitePool> for AdminIdentity {
@@ -73,7 +119,7 @@ impl FromRequestParts<SqlitePool> for AdminIdentity {
             .await?
             .filter(|user| user.has_admin_session)
             .ok_or(AppError::Forbidden(crate::error::Problem::AdminRequired))?;
-        Ok(Self(BookingIdentity::checked(user, &parts.headers)?))
+        Ok(Self(BookingIdentity::checked(user, parts)?))
     }
 }
 

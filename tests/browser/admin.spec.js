@@ -160,10 +160,16 @@ test('admin generates open games from the schedule page', async ({ page, context
   await page.getByRole('link', { name: 'Edit recurring schedule' }).click();
   await expect(page.getByRole('heading', { name: 'Recurring schedule' })).toBeVisible();
   await Promise.all([
-    page.waitForURL(/\/admin\/slots\/generate#generation-result$/),
+    page.waitForURL(/\/admin\/schedule\?created=\d+#generation-result$/),
     page.getByRole('button', { name: 'Generate open games' }).click(),
   ]);
   await expect(page.getByRole('status').filter({ hasText: /^Created \d+ games?\./ })).toBeVisible();
+  // The post answered with a redirect, so a reload does not post again.
+  const posts = [];
+  page.on('request', request => { if (request.method() === 'POST') posts.push(request.url()); });
+  await page.reload();
+  await expect(page.getByRole('status').filter({ hasText: /^Created \d+ games?\./ })).toBeVisible();
+  expect(posts).toEqual([]);
   await expect(page.getByRole('heading', { name: 'Recurring schedule' })).toBeVisible();
   const results = await new AxeBuilder({ page }).analyze();
   expect(results.violations).toEqual([]);

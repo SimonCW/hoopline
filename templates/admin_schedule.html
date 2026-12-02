@@ -44,10 +44,9 @@
         <label for="release-time">{{ lang.text.sunday_release_time }}</label><input id="release-time" type="time" name="sunday_release_time" min="04:00" value="{{ release }}" required>
         <button class="btn btn-primary" type="submit">{{ lang.text.save_release_time }}</button>
     </form>
-    <form class="card identity-form" action="/admin/slots/generate#generation-result" method="post">
+    <form class="card identity-form" action="/admin/slots/generate?as={{ user_id }}" method="post">
         <h2>{{ lang.text.generate_games }}</h2>
         <p>{{ lang.text.generate_games_help }}</p>
-        <input type="hidden" name="user_id" value="{{ user_id }}">
         <button class="btn btn-secondary" type="submit">{{ lang.text.generate_games }}</button>
         {% if !generation_feedback.is_empty() %}<p id="generation-result" role="status" tabindex="-1">{{ generation_feedback }}</p>{% endif %}
     </form>

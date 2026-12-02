@@ -219,6 +219,16 @@ impl Locale {
         }
     }
 
+    /// The question on the cancel confirmation page for members without JavaScript.
+    pub(crate) fn cancel_question(self, slot: &Slot) -> String {
+        let game = self.game_time(slot);
+        let venue = &slot.venue;
+        match self {
+            Self::En => format!("Cancel your booking for {game} at {venue}?"),
+            Self::De => format!("Anmeldung für {game} ({venue}) zurückziehen?"),
+        }
+    }
+
     pub(crate) fn map_label(self, venue: &str) -> String {
         match self {
             Self::En => format!("{venue} (opens map in a new tab)"),
@@ -404,7 +414,13 @@ fn page_path(value: &str) -> Option<&str> {
         .strip_prefix("/admin/slots/")
         .and_then(|id| id.strip_suffix("/edit"))
         .is_some_and(|id| id.parse::<i64>().is_ok());
-    (matches!(path, "/" | "/slots" | "/admin/login" | "/admin/schedule") || is_game_editor)
+    let is_cancel_page = path
+        .strip_prefix("/slots/")
+        .and_then(|id| id.strip_suffix("/cancel"))
+        .is_some_and(|id| id.parse::<i64>().is_ok());
+    (matches!(path, "/" | "/slots" | "/admin/login" | "/admin/schedule")
+        || is_game_editor
+        || is_cancel_page)
         .then_some(value)
 }
 
@@ -448,7 +464,7 @@ copybook! {
     language: "Language (reloads page)", "Sprache (Seite lädt neu)";
     apply_language: "Apply language", "Sprache übernehmen";
     skip_to_content: "Skip to content", "Zum Inhalt";
-    enable_javascript: "Enable JavaScript to select your name and manage bookings.", "Aktiviere JavaScript, um deinen Namen auszuwählen und Anmeldungen zu verwalten.";
+    enable_javascript: "Booking works without JavaScript. Type your exact name to sign in. Name suggestions, waitlist alerts, themes, and the admin editors need JavaScript.", "Die Anmeldung zu Spielen funktioniert ohne JavaScript. Gib deinen Namen genau ein, um dich anzumelden. Namensvorschläge, Wartelisten-Benachrichtigungen, Designs und die Admin-Bearbeitung brauchen JavaScript.";
     install: "Install {app}", "{app} installieren";
     install_button: "Install", "Installieren";
     dismiss_install: "Dismiss install banner", "Installationshinweis ausblenden";
@@ -503,6 +519,8 @@ copybook! {
     select_to_join: "Select your name to join", "Wähle deinen Namen, um dich anzumelden";
     confirm_cancel: "Cancel your booking? If you join again, you will go to the end of the current list.", "Anmeldung zurückziehen? Wenn du dich erneut anmeldest, kommst du ans Ende der aktuellen Liste.";
     cancel_booking: "Cancel booking", "Anmeldung zurückziehen";
+    keep_booking: "Keep booking", "Anmeldung behalten";
+    cancel_requeue_help: "If you join again, you will go to the end of the current list.", "Wenn du dich erneut anmeldest, kommst du ans Ende der aktuellen Liste.";
     signup: "Sign Up", "Anmelden";
     join_waitlist: "Join Waitlist", "Auf die Warteliste";
     lists_full: "Player list and waitlist are full.", "Spielerliste und Warteliste sind voll.";

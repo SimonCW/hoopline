@@ -2,22 +2,23 @@
 
 use askama::Template;
 use axum::{
-    Extension, Form,
+    Form,
     extract::{Path, State},
-    http::{HeaderMap, header},
-    response::{Html, Response},
+    http::{HeaderMap, Uri},
+    response::{Html, IntoResponse, Redirect, Response},
 };
 use chrono::{NaiveTime, Timelike};
 use serde::Deserialize;
 use sqlx::{Row, SqlitePool};
 
 use crate::{
+    db::GenerationWarning,
     error::{AppError, Problem},
-    i18n::Language,
+    i18n::{Language, Locale},
     identity::{AdminIdentity, current_user_from_headers},
     identity_redirect,
     models::UserIdentity,
-    push, scheduling, themes,
+    scheduling, themes,
 };
 
 /// The game length for a new schedule when the form does not send one.
@@ -64,12 +65,6 @@ pub(crate) struct ScheduleForm {
     revision: Option<i64>,
 }
 
-/// The displayed member ID. A string, so a missing or invalid value is a 409, not a 422.
-#[derive(Deserialize)]
-pub(crate) struct GenerateForm {
-    user_id: Option<String>,
-}
-
 #[derive(Deserialize)]
 pub(crate) struct ReleaseForm {
     sunday_release_time: String,
@@ -86,83 +81,58 @@ async fn admin_user(pool: &SqlitePool, headers: &HeaderMap) -> Result<UserIdenti
 pub(crate) async fn page(
     State(pool): State<SqlitePool>,
     lang: Language,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Html<String>, AppError> {
     let user = admin_user(&pool, &headers).await?;
-    render(&pool, lang, &user, String::new()).await
+    let feedback = generation_feedback(lang.locale, uri.query());
+    render(&pool, lang, &user, feedback).await
 }
 
-/// Accepts only a request that the browser marks as same-origin.
+/// Creates released games now and redirects to the schedule page with the report.
 ///
-/// `SameSite=Lax` cookies do not stop other apps on the same site, and
-/// `*.hostim.app` is not a public suffix. Browsers send `Sec-Fetch-Site`.
-/// Without it, the `Origin` header must match the request host or the
-/// configured `APP_ORIGIN`. A request with neither header is rejected.
-fn check_same_origin(headers: &HeaderMap, config: &push::Config) -> Result<(), AppError> {
-    let rejected = AppError::Forbidden(Problem::BadOrigin);
-    if let Some(site) = headers.get("sec-fetch-site") {
-        return if site == "same-origin" {
-            Ok(())
-        } else {
-            Err(rejected)
-        };
-    }
-    let mut origins = headers.get_all(header::ORIGIN).iter();
-    let (Some(origin), None) = (origins.next(), origins.next()) else {
-        return Err(rejected);
-    };
-    let origin = origin
-        .to_str()
-        .map_err(|_| AppError::Forbidden(Problem::BadOrigin))?;
-    if config.origin.as_deref() == Some(origin) {
-        return Ok(());
-    }
-    let authority = url::Url::parse(origin).ok().and_then(|url| {
-        let host = url.host_str()?.to_owned();
-        Some(match url.port() {
-            Some(port) => format!("{host}:{port}"),
-            None => host,
-        })
-    });
-    let host = headers
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok());
-    match (authority, host) {
-        (Some(authority), Some(host)) if authority.eq_ignore_ascii_case(host) => Ok(()),
-        _ => Err(rejected),
-    }
-}
-
-/// Creates released games now and shows the schedule page with the report.
-///
-/// This is a normal form post, so it cannot send the `X-Hoopline-User`
-/// header. The form sends the displayed member ID as `user_id` instead. A
-/// missing or different ID returns the same conflict as a stale HTMX request.
-/// That ID is a stale-page check, not a CSRF token; see `check_same_origin`.
+/// This is a normal form post. The form action sends the displayed member ID
+/// as `?as=<id>`, which [`AdminIdentity`] checks together with the same-origin
+/// rule (see [`crate::origin`]). The `303` redirect keeps a reload from posting
+/// again; the report travels in the query string.
 pub(crate) async fn generate(
     State(pool): State<SqlitePool>,
-    Extension(push_config): Extension<push::Config>,
-    lang: Language,
-    headers: HeaderMap,
-    Form(form): Form<GenerateForm>,
-) -> Result<Html<String>, AppError> {
-    check_same_origin(&headers, &push_config)?;
-    let user = admin_user(&pool, &headers).await?;
-    let displayed = form.user_id.and_then(|value| value.parse::<i64>().ok());
-    if displayed != Some(user.id) {
-        return Err(AppError::IdentityChanged);
-    }
+    _admin: AdminIdentity,
+) -> Result<Response, AppError> {
     let report = crate::db::create_upcoming_slots_report(&pool, crate::clock::now()).await?;
-    let feedback = std::iter::once(lang.locale.games_created(report.created))
-        .chain(
-            report
-                .warnings
-                .iter()
-                .map(|warning| warning.message(lang.locale)),
-        )
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair("created", &report.created.to_string());
+    for warning in &report.warnings {
+        query.append_pair("skipped", &warning.to_query());
+    }
+    Ok(Redirect::to(&format!(
+        "/admin/schedule?{}#generation-result",
+        query.finish()
+    ))
+    .into_response())
+}
+
+/// Builds the localized report from the query that [`generate`] sends.
+fn generation_feedback(locale: Locale, query: Option<&str>) -> String {
+    let Some(query) = query else {
+        return String::new();
+    };
+    let mut created = None;
+    let mut warnings = Vec::new();
+    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        match key.as_ref() {
+            "created" => created = value.parse::<i64>().ok(),
+            "skipped" => warnings.extend(GenerationWarning::from_query(&value)),
+            _ => {}
+        }
+    }
+    let Some(created) = created else {
+        return String::new();
+    };
+    std::iter::once(locale.games_created(created))
+        .chain(warnings.iter().map(|warning| warning.message(locale)))
         .collect::<Vec<_>>()
-        .join(" ");
-    render(&pool, lang, &user, feedback).await
+        .join(" ")
 }
 
 async fn render(

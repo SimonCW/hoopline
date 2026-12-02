@@ -38,7 +38,7 @@ pub(crate) enum Actor {
     Admin(AdminId),
 }
 
-/// The member ID of an admin with a valid admin session.
+/// The member ID of the acting admin. Get it from `AdminIdentity::admin_id()`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct AdminId(pub(crate) i64);
 
@@ -536,6 +536,28 @@ pub(crate) enum GenerationWarning {
 }
 
 impl GenerationWarning {
+    /// Encodes the warning as `kind,date,venue` for a redirect query.
+    pub(crate) fn to_query(&self) -> String {
+        let (kind, venue, date) = match self {
+            Self::InvalidTime { venue, date } => ("invalid", venue, date),
+            Self::Duplicate { venue, date } => ("duplicate", venue, date),
+        };
+        format!("{kind},{date},{venue}")
+    }
+
+    /// Decodes a value from [`Self::to_query`]. The venue may contain commas.
+    pub(crate) fn from_query(value: &str) -> Option<Self> {
+        let mut parts = value.splitn(3, ',');
+        let kind = parts.next()?;
+        let date = parts.next()?.parse().ok()?;
+        let venue = parts.next()?.to_owned();
+        match kind {
+            "invalid" => Some(Self::InvalidTime { venue, date }),
+            "duplicate" => Some(Self::Duplicate { venue, date }),
+            _ => None,
+        }
+    }
+
     pub(crate) fn message(&self, locale: Locale) -> String {
         match (self, locale) {
             (Self::InvalidTime { venue, date }, Locale::En) => {
@@ -1453,6 +1475,29 @@ mod tests {
     use sqlx::Row;
 
     use super::{create_upcoming_slots, init_pool, seed_preview_roster};
+
+    #[test]
+    fn generation_warnings_survive_the_redirect_query() {
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        for warning in [
+            super::GenerationWarning::Duplicate {
+                venue: "Court, Hall 2".into(),
+                date,
+            },
+            super::GenerationWarning::InvalidTime {
+                venue: "Ceci".into(),
+                date,
+            },
+        ] {
+            let decoded = super::GenerationWarning::from_query(&warning.to_query()).unwrap();
+            assert_eq!(
+                decoded.message(crate::i18n::Locale::En),
+                warning.message(crate::i18n::Locale::En)
+            );
+        }
+        assert!(super::GenerationWarning::from_query("other,2026-12-10,Court").is_none());
+        assert!(super::GenerationWarning::from_query("duplicate,not-a-date,Court").is_none());
+    }
 
     async fn promotion_fixture() -> sqlx::SqlitePool {
         let pool = init_pool("sqlite::memory:").await.unwrap();

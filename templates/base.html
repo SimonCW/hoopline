@@ -17,6 +17,7 @@
     <meta name="htmx-config" content='{"includeIndicatorStyles": false, "timeout": 15000}'>
     <title>{% block title %}{{ title }} · {{ lang.brand.name() }}{% endblock %}</title>
     <script>
+        document.documentElement.classList.add('js');
         try {
             const theme = localStorage.getItem('hoopline-theme');
             const earned = '{% block earned_theme_ids %}{% endblock %}'.trim().split(/\s+/);
@@ -52,7 +53,7 @@
                 <button type="button" data-install-app hidden>{{ lang.branded(lang.text.install) }}</button>
             </details>
             <div class="footer-pickers">
-              <div class="theme-picker">
+              <div class="theme-picker requires-js">
                 <label for="theme-select">{{ lang.text.theme }}</label>
                 <select id="theme-select">
                     <option value="light">{{ lang.text.light }}</option>
