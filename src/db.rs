@@ -6,7 +6,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow};
 use sqlx::{Row, SqlitePool};
 
 use crate::{
-    activity::{ActivityKind, BookingActivity, record_booking_at},
+    activity::{ActivityKind, BookingActivity, ExtraDetails, record_booking_at},
     error::{AppError, Problem},
     i18n::Locale,
     models::{RosterEntry, Slot, UserIdentity},
@@ -53,7 +53,7 @@ async fn checked_admin_slot(
 
 pub(crate) async fn admin_add_member(
     pool: &SqlitePool,
-    _admin_user_id: i64,
+    admin_user_id: i64,
     slot_id: i64,
     user_id: i64,
     revision: i64,
@@ -103,6 +103,12 @@ pub(crate) async fn admin_add_member(
     .bind(now.to_rfc3339_opts(SecondsFormat::Micros, true))
     .execute(&mut *tx)
     .await?;
+    record_booking_at(
+        &mut tx,
+        BookingActivity::new(ActivityKind::AdminAdded, admin_user_id, user_id, slot_id),
+        now,
+    )
+    .await?;
     increment_slot_revision(&mut tx, slot_id).await?;
     tx.commit().await?;
     Ok(())
@@ -110,7 +116,7 @@ pub(crate) async fn admin_add_member(
 
 pub(crate) async fn admin_move_waiter(
     pool: &SqlitePool,
-    _admin_user_id: i64,
+    admin_user_id: i64,
     slot_id: i64,
     user_id: i64,
     revision: i64,
@@ -150,6 +156,18 @@ pub(crate) async fn admin_move_waiter(
         .bind(user_id)
         .execute(&mut *tx)
         .await?;
+    record_booking_at(
+        &mut tx,
+        BookingActivity {
+            extra: ExtraDetails {
+                from_position: Some(position),
+                to_position: Some(other),
+            },
+            ..BookingActivity::new(ActivityKind::AdminMoved, admin_user_id, user_id, slot_id)
+        },
+        crate::clock::now(),
+    )
+    .await?;
     increment_slot_revision(&mut tx, slot_id).await?;
     tx.commit().await?;
     Ok(())
@@ -744,13 +762,7 @@ async fn signup_with_clock(
         increment_slot_revision(&mut tx, slot_id).await?;
         record_booking_at(
             &mut tx,
-            BookingActivity {
-                kind: ActivityKind::SignedUp,
-                actor_user_id: user_id,
-                subject_user_id: user_id,
-                slot_id,
-                caused_by_activity_id: None,
-            },
+            BookingActivity::new(ActivityKind::SignedUp, user_id, user_id, slot_id),
             now,
         )
         .await?;
@@ -776,13 +788,7 @@ async fn signup_with_clock(
         increment_slot_revision(&mut tx, slot_id).await?;
         record_booking_at(
             &mut tx,
-            BookingActivity {
-                kind: ActivityKind::SignedUp,
-                actor_user_id: user_id,
-                subject_user_id: user_id,
-                slot_id,
-                caused_by_activity_id: None,
-            },
+            BookingActivity::new(ActivityKind::SignedUp, user_id, user_id, slot_id),
             now,
         )
         .await?;
@@ -888,27 +894,18 @@ async fn cancel_booking(
         booking.try_get("is_waitlist")?,
     );
 
-    let cancellation = match actor {
-        Actor::Member(actor_user_id) => Some((
-            actor_user_id,
-            record_booking_at(
-                &mut tx,
-                BookingActivity {
-                    kind: ActivityKind::Cancelled,
-                    actor_user_id,
-                    subject_user_id: user_id,
-                    slot_id,
-                    caused_by_activity_id: None,
-                },
-                now,
-            )
-            .await?,
-        )),
-        Actor::Admin(_) => {
+    // Admin actions use `admin.*` kinds. Theme awards read `booking.cancelled`
+    // and `booking.promoted`, so reusing those kinds would change award counts.
+    let activity = match actor {
+        Actor::Member(member_id) => {
+            BookingActivity::new(ActivityKind::Cancelled, member_id, user_id, slot_id)
+        }
+        Actor::Admin(admin_id) => {
             crate::themes::settle_before_roster_edit(&mut tx, slot_id, now).await?;
-            None
+            BookingActivity::new(ActivityKind::AdminRemoved, admin_id, user_id, slot_id)
         }
     };
+    let cancellation_id = record_booking_at(&mut tx, activity, now).await?;
 
     sqlx::query("DELETE FROM bookings WHERE id = ?")
         .bind(booking_id)
@@ -927,7 +924,7 @@ async fn cancel_booking(
     .await?;
 
     if is_waitlist == 0 {
-        promote_first_waiter(&mut tx, slot_id, cancellation, now).await?;
+        promote_first_waiter(&mut tx, slot_id, actor, cancellation_id, now).await?;
     }
     increment_slot_revision(&mut tx, slot_id).await?;
     tx.commit().await?;
@@ -937,7 +934,8 @@ async fn cancel_booking(
 async fn promote_first_waiter(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     slot_id: i64,
-    cancellation: Option<(i64, i64)>,
+    actor: Actor,
+    cancellation_id: i64,
     now: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
     let waitlist_top = sqlx::query(
@@ -951,20 +949,24 @@ async fn promote_first_waiter(
     .fetch_optional(&mut **tx)
     .await?;
     if let Some(waitlist_top) = waitlist_top {
-        if let Some((actor_user_id, cancellation_id)) = cancellation {
-            record_booking_at(
-                tx,
-                BookingActivity {
-                    kind: ActivityKind::Promoted,
+        let (kind, actor_user_id) = match actor {
+            Actor::Member(member_id) => (ActivityKind::Promoted, member_id),
+            Actor::Admin(admin_id) => (ActivityKind::AdminAutoPromoted, admin_id),
+        };
+        record_booking_at(
+            tx,
+            BookingActivity {
+                caused_by_activity_id: Some(cancellation_id),
+                ..BookingActivity::new(
+                    kind,
                     actor_user_id,
-                    subject_user_id: waitlist_top.try_get("user_id")?,
+                    waitlist_top.try_get("user_id")?,
                     slot_id,
-                    caused_by_activity_id: Some(cancellation_id),
-                },
-                now,
-            )
-            .await?;
-        }
+                )
+            },
+            now,
+        )
+        .await?;
         let promoted_booking_id: i64 = waitlist_top.try_get("id")?;
         let promoted_waitlist_position: i64 = waitlist_top.try_get("position")?;
 
@@ -1043,7 +1045,7 @@ pub async fn promote_waitlist_user(
 
 pub(crate) async fn promote_waitlist_checked(
     pool: &SqlitePool,
-    _admin_user_id: i64,
+    admin_user_id: i64,
     slot_id: i64,
     user_id: i64,
     revision: Option<i64>,
@@ -1094,7 +1096,14 @@ pub(crate) async fn promote_waitlist_checked(
     .fetch_one(&mut *tx)
     .await?;
 
-    crate::themes::settle_before_roster_edit(&mut tx, slot_id, crate::clock::now()).await?;
+    let now = crate::clock::now();
+    crate::themes::settle_before_roster_edit(&mut tx, slot_id, now).await?;
+    record_booking_at(
+        &mut tx,
+        BookingActivity::new(ActivityKind::AdminPromoted, admin_user_id, user_id, slot_id),
+        now,
+    )
+    .await?;
     sqlx::query(
         "UPDATE bookings
          SET is_waitlist = 0, position = ?
