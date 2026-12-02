@@ -662,6 +662,7 @@ pub async fn find_slot(pool: &SqlitePool, slot_id: i64) -> Result<Option<Slot>, 
 }
 
 /// Signs up a user to either player list or waitlist for a slot.
+/// Used by integration tests.
 ///
 /// # Errors
 ///
@@ -1008,6 +1009,7 @@ async fn enqueue_promotion(
 }
 
 /// Promotes a waitlisted user into the player list.
+/// Used by integration tests.
 ///
 /// # Errors
 ///
@@ -1277,6 +1279,7 @@ pub async fn find_user_by_id(
 }
 
 /// Finds a user by display name.
+/// Used by integration tests.
 ///
 /// # Errors
 ///
@@ -1302,6 +1305,7 @@ pub async fn find_user_by_name(
 }
 
 /// Creates a user with the provided display name.
+/// Used by integration tests.
 ///
 /// # Errors
 ///

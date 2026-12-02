@@ -28,7 +28,7 @@ use axum::{
     Extension, Form, Router,
     body::Bytes,
     extract::{DefaultBodyLimit, Path, State},
-    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderName, HeaderValue, header},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
 };
@@ -283,31 +283,7 @@ fn app_with_push_config(pool: SqlitePool, push_config: push::Config, brand: Bran
         .route("/push/test", post(push::send_test))
         .route("/manifest.webmanifest", get(manifest))
         .route("/sw.js", get(service_worker))
-        .route("/assets/pwa.js", get(pwa_js))
-        .merge(favicon_routes(brand))
-        .route("/assets/app.css", get(app_css))
-        .route("/assets/app.js", get(app_js))
-        .route("/assets/htmx.min.js", get(htmx_js))
-        .route("/assets/name-search.js", get(name_search_js))
-        .route("/assets/wallpaper/rockets.webp", get(rockets_wallpaper))
-        .route("/assets/wallpaper/bulls.webp", get(bulls_wallpaper))
-        .route("/assets/wallpaper/germany.webp", get(germany_wallpaper))
-        .route(
-            "/assets/wallpaper/dirk_nowitzki_2011_retro.webp",
-            get(dirk_wallpaper),
-        )
-        .route(
-            "/assets/wallpaper/larry_bird_dark_graphic_novel.webp",
-            get(bird_wallpaper),
-        )
-        .route(
-            "/assets/wallpaper/alba_berlin_2026_yellow_blue.webp",
-            get(alba_wallpaper),
-        )
-        .route(
-            "/assets/wallpaper/knicks_2026_champions.webp",
-            get(knicks_wallpaper),
-        )
+        .merge(assets::routes(brand))
         .with_state(pool)
         .layer(Extension(push_config))
         .layer(axum::middleware::from_fn_with_state(
@@ -318,36 +294,6 @@ fn app_with_push_config(pool: SqlitePool, push_config: push::Config, brand: Bran
         .layer(Extension(brand))
         .layer(axum::middleware::from_fn(assets::set_cache_control))
         .layer(TraceLayer::new_for_http())
-}
-
-fn favicon_routes(brand: Brand) -> Router<SqlitePool> {
-    let routes = Router::new()
-        .route("/assets/icon-192.png", get(icon_192))
-        .route("/assets/icon-512.png", get(icon_512))
-        .route("/assets/apple-touch-icon.png", get(apple_touch_icon));
-    if !brand.is_slomos() {
-        return routes.route("/favicon.ico", get(|| async { StatusCode::NO_CONTENT }));
-    }
-    routes
-        .route("/favicon.ico", get(favicon_ico))
-        .route("/assets/img/slomos-logo.svg", get(slomos_logo))
-        .route("/assets/img/favicons/favicon.svg", get(favicon_svg))
-        .route(
-            "/assets/img/favicons/apple-touch-icon.png",
-            get(apple_touch_icon),
-        )
-        .route(
-            "/assets/img/favicons/manifest-icon-192.maskable.png",
-            get(icon_192),
-        )
-        .route(
-            "/assets/img/favicons/manifest-icon-512.maskable.png",
-            get(icon_512),
-        )
-        .route(
-            "/assets/img/favicons/manifest-icon-maskable.png",
-            get(maskable_icon),
-        )
 }
 
 async fn admin_edit_game_page(
@@ -378,11 +324,10 @@ async fn admin_edit_game_page(
 async fn admin_edit_game(
     State(pool): State<SqlitePool>,
     Path(slot_id): Path<i64>,
-    current_user: AdminIdentity,
+    _admin: AdminIdentity,
     headers: HeaderMap,
     Form(form): Form<GameEditForm>,
 ) -> Result<Response, AppError> {
-    let _ = current_user;
     let local =
         NaiveDateTime::parse_from_str(&format!("{} {}", form.date, form.time), "%Y-%m-%d %H:%M")
             .map_err(|_| AppError::BadRequest(Problem::BadGameTime))?;
@@ -1073,154 +1018,6 @@ async fn service_worker(Extension(brand): Extension<Brand>) -> impl IntoResponse
             brand.name(),
             include_str!("../assets/sw.js")
         ),
-    )
-}
-
-async fn pwa_js() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        include_str!("../assets/pwa.js"),
-    )
-}
-
-async fn icon_192(Extension(brand): Extension<Brand>) -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/png")],
-        match brand {
-            Brand::Hoopline => include_bytes!("../assets/icon-192.png").as_slice(),
-            Brand::Slomos => {
-                include_bytes!("../assets/img/favicons/manifest-icon-192.maskable.png").as_slice()
-            }
-        },
-    )
-}
-
-async fn icon_512(Extension(brand): Extension<Brand>) -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/png")],
-        match brand {
-            Brand::Hoopline => include_bytes!("../assets/icon-512.png").as_slice(),
-            Brand::Slomos => {
-                include_bytes!("../assets/img/favicons/manifest-icon-512.maskable.png").as_slice()
-            }
-        },
-    )
-}
-
-async fn maskable_icon() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/png")],
-        include_bytes!("../assets/img/favicons/manifest-icon-maskable.png").as_slice(),
-    )
-}
-
-async fn apple_touch_icon(Extension(brand): Extension<Brand>) -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/png")],
-        match brand {
-            Brand::Hoopline => include_bytes!("../assets/apple-touch-icon.png").as_slice(),
-            Brand::Slomos => {
-                include_bytes!("../assets/img/favicons/apple-touch-icon.png").as_slice()
-            }
-        },
-    )
-}
-
-async fn favicon_ico() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/vnd.microsoft.icon")],
-        include_bytes!("../assets/img/favicons/favicon.ico").as_slice(),
-    )
-}
-
-async fn favicon_svg() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/svg+xml")],
-        include_bytes!("../assets/img/favicons/favicon.svg").as_slice(),
-    )
-}
-
-async fn slomos_logo() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/svg+xml")],
-        include_bytes!("../assets/img/slomos-logo.svg").as_slice(),
-    )
-}
-
-async fn app_css() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-        include_str!("../assets/app.css"),
-    )
-}
-
-async fn app_js() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        include_str!("../assets/app.js"),
-    )
-}
-
-async fn htmx_js() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        include_str!("../assets/htmx.min.js"),
-    )
-}
-
-async fn name_search_js() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        include_str!("../assets/name-search.js"),
-    )
-}
-
-async fn rockets_wallpaper() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/webp")],
-        include_bytes!("../assets/wallpaper/rockets.webp").as_slice(),
-    )
-}
-
-async fn bulls_wallpaper() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/webp")],
-        include_bytes!("../assets/wallpaper/bulls.webp").as_slice(),
-    )
-}
-
-async fn germany_wallpaper() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/webp")],
-        include_bytes!("../assets/wallpaper/germany.webp").as_slice(),
-    )
-}
-
-async fn dirk_wallpaper() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/webp")],
-        include_bytes!("../assets/wallpaper/dirk_nowitzki_2011_retro.webp").as_slice(),
-    )
-}
-
-async fn bird_wallpaper() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/webp")],
-        include_bytes!("../assets/wallpaper/larry_bird_dark_graphic_novel.webp").as_slice(),
-    )
-}
-
-async fn alba_wallpaper() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/webp")],
-        include_bytes!("../assets/wallpaper/alba_berlin_2026_yellow_blue.webp").as_slice(),
-    )
-}
-
-async fn knicks_wallpaper() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/webp")],
-        include_bytes!("../assets/wallpaper/knicks_2026_champions.webp").as_slice(),
     )
 }
 
