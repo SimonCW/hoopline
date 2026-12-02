@@ -14,6 +14,8 @@ pub struct Slot {
     pub map_url: String,
     pub max_players: usize,
     pub max_waitlist: usize,
+    /// Length of the game in minutes. See [`DURATION_MINUTES`].
+    pub duration_minutes: i64,
     pub players: Vec<RosterEntry>,
     pub waitlist: Vec<RosterEntry>,
 }
@@ -31,6 +33,9 @@ impl RosterEntry {
         *user_id == Some(self.user_id)
     }
 }
+
+/// The allowed game length in minutes. New schedules default to 120.
+pub const DURATION_MINUTES: std::ops::RangeInclusive<i64> = 15..=600;
 
 fn contains_user(entries: &[RosterEntry], user_id: i64) -> bool {
     entries.iter().any(|entry| entry.user_id == user_id)
@@ -61,12 +66,23 @@ pub fn group_slots(slots: Vec<Slot>) -> Vec<SlotWeek> {
     weeks
 }
 
+/// The booking state of one game, as seen by one member.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum BookingStatus {
+    /// The member is on the waitlist at this 1-based position.
     Waiting(usize),
     Confirmed,
     Started,
-    Open,
+    /// The player list has free spots.
+    Open {
+        spots_left: usize,
+    },
+    /// The player list is full, but the waitlist has room.
+    WaitlistOpen {
+        waiting: usize,
+        max_waitlist: usize,
+    },
+    /// The player list and the waitlist are full.
     Full,
 }
 
@@ -127,11 +143,41 @@ impl Slot {
         }
         if self.has_started() {
             BookingStatus::Started
-        } else if self.can_accept_signup() {
-            BookingStatus::Open
+        } else if self.players.len() < self.max_players {
+            BookingStatus::Open {
+                spots_left: self.max_players - self.players.len(),
+            }
+        } else if self.waitlist.len() < self.max_waitlist {
+            BookingStatus::WaitlistOpen {
+                waiting: self.waitlist.len(),
+                max_waitlist: self.max_waitlist,
+            }
         } else {
             BookingStatus::Full
         }
+    }
+
+    /// Returns the CSS name of the status style: `booked`, `open`, `full` or `started`.
+    pub fn status_kind(&self, user_id: Option<i64>) -> &'static str {
+        match self.booking_status(user_id) {
+            BookingStatus::Waiting(_) | BookingStatus::Confirmed => "booked",
+            BookingStatus::Open { .. } => "open",
+            BookingStatus::WaitlistOpen { .. } | BookingStatus::Full => "full",
+            BookingStatus::Started => "started",
+        }
+    }
+
+    /// Returns true when the player list has no free spot.
+    pub fn players_full(&self) -> bool {
+        self.players.len() >= self.max_players
+    }
+
+    /// Returns the filled share of the player list in percent, from 0 to 100.
+    pub fn player_fill_percent(&self) -> usize {
+        if self.max_players == 0 {
+            return 100;
+        }
+        (self.players.len() * 100 / self.max_players).min(100)
     }
 
     pub fn week_key(&self) -> String {
@@ -150,6 +196,12 @@ impl Slot {
     /// Returns the start time in Berlin time.
     pub(crate) fn local_start(&self) -> Option<DateTime<Tz>> {
         self.starts_at.map(|time| time.with_timezone(&Berlin))
+    }
+
+    /// Returns the end time in Berlin time.
+    pub(crate) fn local_end(&self) -> Option<DateTime<Tz>> {
+        self.local_start()?
+            .checked_add_signed(chrono::TimeDelta::try_minutes(self.duration_minutes)?)
     }
 }
 
@@ -183,6 +235,7 @@ mod tests {
             map_url: String::new(),
             max_players: 1,
             max_waitlist: 1,
+            duration_minutes: 120,
             players: vec![RosterEntry {
                 user_id: 1,
                 name: "Alex".into(),
@@ -205,17 +258,24 @@ mod tests {
         slot.max_players = 2;
         assert!(slot.can_accept_signup());
         assert!(slot.can_promote_from_waitlist());
-        assert_eq!(slot.booking_status(Some(3)), BookingStatus::Open);
+        assert_eq!(
+            slot.booking_status(Some(3)),
+            BookingStatus::Open { spots_left: 1 }
+        );
     }
 
     #[test]
     fn dates_use_local_time_and_iso_week_year() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-02T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let local = |value| slot(value).local_start().unwrap();
         assert_eq!(
-            Locale::De.game_time(&slot("2030-03-25T19:00:00Z")),
+            Locale::De.relative_time(local("2030-03-25T19:00:00Z"), None, now),
             "Mo., 25.03.2030 · 20:00 Uhr"
         );
         assert_eq!(
-            Locale::De.game_time(&slot("2030-04-01T18:00:00Z")),
+            Locale::De.relative_time(local("2030-04-01T18:00:00Z"), None, now),
             "Mo., 01.04.2030 · 20:00 Uhr"
         );
         let weeks = group_slots(vec![

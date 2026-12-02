@@ -186,6 +186,11 @@ pub(crate) struct GameEditDetails {
     pub new_venue: String,
     pub old_map_url: String,
     pub new_map_url: String,
+    /// Game length in minutes. `None` in rows written before games had a length.
+    #[serde(default)]
+    pub old_duration_minutes: Option<i64>,
+    #[serde(default)]
+    pub new_duration_minutes: Option<i64>,
     /// `None` when the edit did not need a choice, for example a map-link-only change.
     pub bookings: Option<BookingsChoice>,
 }

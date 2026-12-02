@@ -107,6 +107,9 @@
         const status = root.querySelector("[data-search-status]");
         if (!input || !list || !selectedUser || !status) return;
         root.dataset.nameSearchReady = "true";
+        // Without JavaScript, the server accepts the typed name if it matches
+        // exactly. With JavaScript, only an explicit selection is submitted.
+        input.removeAttribute("name");
         const texts = root.dataset.none ? root.dataset : status.dataset;
         // The admin form must submit a member ID; typed text alone is not enough.
         const requireSelection = root.dataset.requireSelection !== undefined;

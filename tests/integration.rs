@@ -81,6 +81,7 @@ async fn language_form_redirects_only_to_safe_app_pages() {
             .clone()
             .oneshot(
                 Request::post("/language")
+                    .header("sec-fetch-site", "same-origin")
                     .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                     .body(Body::from(form))
                     .unwrap(),
@@ -466,6 +467,7 @@ async fn forwarded_clients_have_separate_rate_limits() {
                 Request::builder()
                     .method("POST")
                     .uri("/users/select")
+                    .header("sec-fetch-site", "same-origin")
                     .header("x-forwarded-for", "203.0.113.99, 192.0.2.1")
                     .body(Body::empty())
                     .unwrap(),
@@ -483,6 +485,7 @@ async fn forwarded_clients_have_separate_rate_limits() {
                 Request::builder()
                     .method("POST")
                     .uri("/users/select")
+                    .header("sec-fetch-site", "same-origin")
                     .header("x-forwarded-for", header_value)
                     .body(Body::empty())
                     .unwrap(),
@@ -509,6 +512,7 @@ async fn invalid_forwarded_address_falls_back_to_peer() {
                 Request::builder()
                     .method("POST")
                     .uri("/users/select")
+                    .header("sec-fetch-site", "same-origin")
                     .header("x-forwarded-for", "invalid")
                     .extension(ConnectInfo("192.0.2.1:1234".parse::<SocketAddr>().unwrap()))
                     .body(Body::empty())
@@ -523,6 +527,7 @@ async fn invalid_forwarded_address_falls_back_to_peer() {
             Request::builder()
                 .method("POST")
                 .uri("/users/select")
+                .header("sec-fetch-site", "same-origin")
                 .extension(ConnectInfo("192.0.2.1:5678".parse::<SocketAddr>().unwrap()))
                 .body(Body::empty())
                 .unwrap(),
@@ -569,6 +574,7 @@ async fn public_writes_and_admin_login_have_separate_limits() {
                 Request::builder()
                     .method("POST")
                     .uri("/users/select")
+                    .header("sec-fetch-site", "same-origin")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -582,6 +588,7 @@ async fn public_writes_and_admin_login_have_separate_limits() {
             Request::builder()
                 .method("POST")
                 .uri("/users/select")
+                .header("sec-fetch-site", "same-origin")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -760,6 +767,7 @@ async fn admin_session_is_bound_to_member_and_leave_revokes_it() {
             Request::builder()
                 .method("POST")
                 .uri("/admin/logout")
+                .header("sec-fetch-site", "same-origin")
                 .header(header::COOKIE, &cookie)
                 .body(Body::empty())
                 .unwrap(),
@@ -817,6 +825,7 @@ async fn selecting_another_member_revokes_admin_session() {
             Request::builder()
                 .method("POST")
                 .uri("/users/select")
+                .header("sec-fetch-site", "same-origin")
                 .header(header::COOKIE, "user_id=1; admin_session=test-session")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::from("selected_user_id=2"))
@@ -1167,6 +1176,54 @@ async fn schedule_changes_require_admin_and_preserve_existing_games() {
 }
 
 #[tokio::test]
+async fn schedule_length_carries_to_generated_games_and_shows_the_end_time() {
+    use chrono::TimeZone;
+    let pool = test_pool().await;
+    let app = app_with_pool(pool.clone());
+    let fields = "weekday=4&time_local=20%3A00&duration_minutes=105&venue=Length+court&max_players=12&max_waitlist=4&is_active=on";
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/admin/schedule")
+                .header(header::COOKIE, "user_id=1; admin_session=test-session")
+                .header("x-hoopline-user", "1")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(fields))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    // Tuesday 6 January 2099 opens that week, including Thursday 8 January.
+    let now = chrono::Utc.with_ymd_and_hms(2099, 1, 6, 12, 0, 0).unwrap();
+    db::create_upcoming_slots(&pool, now).await.unwrap();
+    let (id, minutes): (i64, i64) =
+        sqlx::query_as("SELECT id, duration_minutes FROM slots WHERE venue = 'Length court'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(minutes, 105);
+    let page = app
+        .oneshot(
+            Request::builder()
+                .uri("/slots")
+                .header(header::COOKIE, "user_id=2")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = response_body_string(page).await;
+    let card = &body[body.find(&format!("id=\"slot-{id}\"")).unwrap()..];
+    assert!(card.contains("Thu, 8 Jan 2099 · 20:00–21:45"), "{card}");
+    // Existing games keep the default length of two hours.
+    let fixture = &body[body.find("id=\"slot-1\"").unwrap()..];
+    assert!(fixture.contains("Mon, 5 Jan 2099 · 20:00–22:00"));
+}
+
+#[tokio::test]
 async fn generation_opens_the_example_week_at_sunday_release() {
     use chrono::TimeZone;
     let pool = test_pool().await;
@@ -1321,25 +1378,47 @@ async fn manual_generation_reports_conflicting_linked_game() {
         .unwrap();
     sqlx::query("INSERT INTO slots (datetime, venue, schedule_id, occurrence_date) VALUES (?, ?, ?, '2090-01-01')")
         .bind(datetime).bind(venue).bind(other).execute(&pool).await.unwrap();
-    let response = app_with_pool(pool)
+    let app = app_with_pool(pool);
+    let response = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/admin/slots/generate")
+                .uri("/admin/slots/generate?as=1")
                 .header("sec-fetch-site", "same-origin")
                 .header(header::COOKIE, "user_id=1; admin_session=test-session")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from("user_id=1"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let location = response.headers()[header::LOCATION].to_str().unwrap();
+    assert!(location.contains("skipped=duplicate%2C"), "{location}");
+    let page = schedule_after_redirect(&app, location).await;
+    assert!(
+        page.contains("another game uses this time and location"),
+        "{page}"
+    );
+}
+
+/// Follows the redirect after "Generate open games" and returns the schedule page.
+async fn schedule_after_redirect(app: &axum::Router, location: &str) -> String {
+    let path = location.split('#').next().unwrap();
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(path)
+                .header(header::COOKIE, "user_id=1; admin_session=test-session")
+                .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert!(
-        response_body_string(response)
-            .await
-            .contains("another game uses this time and location")
-    );
+    response_body_string(response).await
 }
 
 #[tokio::test]
@@ -1417,7 +1496,7 @@ async fn get_slots_fragment_reflects_selected_user_from_cookie() {
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = response_body_string(response).await;
-    assert!(body.contains("identity-name\">Alex"));
+    assert!(body.contains("identity-name\" title=\"Alex\">Alex"));
     assert!(body.contains("Cancel"));
 }
 
@@ -1476,6 +1555,7 @@ async fn post_users_select_sets_cookie_and_persists_identity() {
             Request::builder()
                 .method("POST")
                 .uri("/users/select")
+                .header("sec-fetch-site", "same-origin")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::from("selected_user_id=2"))
                 .unwrap(),
@@ -1511,7 +1591,7 @@ async fn post_users_select_sets_cookie_and_persists_identity() {
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = response_body_string(response).await;
-    assert!(body.contains("identity-name\">Ben"));
+    assert!(body.contains("identity-name\" title=\"Ben\">Ben"));
 }
 
 #[tokio::test]
@@ -1546,6 +1626,7 @@ async fn post_users_select_creates_user_when_missing() {
             Request::builder()
                 .method("POST")
                 .uri("/users/select")
+                .header("sec-fetch-site", "same-origin")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::from("new_user_name=Taylor"))
                 .unwrap(),
@@ -1875,21 +1956,22 @@ async fn post_admin_generate_slots_rejects_a_stale_page_member() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    for body in ["user_id=2", "user_id=", "", "user_id=not-an-id"] {
+    for query in ["?as=2", "?as=", "", "?as=not-an-id", "?user_id=1"] {
         let response = app_with_pool(pool.clone())
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri("/admin/slots/generate")
+                    .uri(format!("/admin/slots/generate{query}"))
                     .header("sec-fetch-site", "same-origin")
                     .header(header::COOKIE, "user_id=1; admin_session=test-session")
                     .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                    .body(Body::from(body))
+                    // The old hidden field no longer counts as the displayed member.
+                    .body(Body::from("user_id=1"))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::CONFLICT, "{body}");
+        assert_eq!(response.status(), StatusCode::CONFLICT, "{query}");
     }
     let after: i64 = sqlx::query_scalar("SELECT count(*) FROM slots")
         .fetch_one(&pool)
@@ -1901,14 +1983,14 @@ async fn post_admin_generate_slots_rejects_a_stale_page_member() {
 async fn generate_with_headers(pool: &sqlx::SqlitePool, headers: &[(&str, &str)]) -> StatusCode {
     let mut request = Request::builder()
         .method("POST")
-        .uri("/admin/slots/generate")
+        .uri("/admin/slots/generate?as=1")
         .header(header::COOKIE, "user_id=1; admin_session=test-session")
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
     for (name, value) in headers {
         request = request.header(*name, *value);
     }
     app_with_pool(pool.clone())
-        .oneshot(request.body(Body::from("user_id=1")).unwrap())
+        .oneshot(request.body(Body::empty()).unwrap())
         .await
         .unwrap()
         .status()
@@ -1970,7 +2052,7 @@ async fn generate_accepts_same_origin_posts() {
     ] {
         assert_eq!(
             generate_with_headers(&pool, headers).await,
-            StatusCode::OK,
+            StatusCode::SEE_OTHER,
             "{headers:?}"
         );
     }
@@ -1996,11 +2078,7 @@ async fn generate_button_is_on_the_schedule_page_not_the_overview() {
     assert!(!fragment.contains("/admin/slots/generate"), "{fragment}");
     let schedule = response_body_string(app.oneshot(get("/admin/schedule")).await.unwrap()).await;
     assert!(
-        schedule.contains("action=\"/admin/slots/generate#generation-result\" method=\"post\""),
-        "{schedule}"
-    );
-    assert!(
-        schedule.contains("name=\"user_id\" value=\"1\""),
+        schedule.contains("action=\"/admin/slots/generate?as=1\" method=\"post\""),
         "{schedule}"
     );
 }
@@ -2017,22 +2095,29 @@ async fn post_admin_generate_slots_creates_future_slots() {
         .get("count");
 
     let response = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/admin/slots/generate")
+                .uri("/admin/slots/generate?as=1")
                 .header("sec-fetch-site", "same-origin")
                 .header(header::COOKIE, "user_id=1; admin_session=test-session")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from("user_id=1"))
+                .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
 
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = response_body_string(response).await;
-    // A normal form post returns the schedule page with the report.
+    // A 303 redirect keeps a reload from posting again. The page shows the report.
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let location = response.headers()[header::LOCATION].to_str().unwrap();
+    assert!(
+        location.starts_with("/admin/schedule?created=")
+            && location.ends_with("#generation-result"),
+        "{location}"
+    );
+    let body = schedule_after_redirect(&app, location).await;
     assert!(body.contains("id=\"schedule-title\""), "{body}");
     assert!(body.contains("id=\"generation-result\""), "{body}");
     assert!(body.contains("Created "), "{body}");
@@ -2148,8 +2233,8 @@ async fn rendered_capacity_status_and_cancellation_match_database() {
         .await
         .unwrap();
     let body = response_body_string(response).await;
-    assert!(body.contains("6/6"));
-    assert!(body.contains("1/1"));
+    assert!(body.contains("capacity-bar is-full"));
+    assert!(body.contains("width: 100%"));
     assert!(body.contains("Booking saved. Waitlist #1."));
     assert!(body.contains("hx-confirm="));
     assert!(body.contains("hx-sync=\"body:drop\""));
@@ -2168,7 +2253,7 @@ async fn rendered_capacity_status_and_cancellation_match_database() {
     let body = response_body_string(response).await;
     assert!(body.contains("Booking cancelled"));
     assert!(body.contains("Join Waitlist"));
-    assert!(body.contains("Not booked"));
+    assert!(body.contains("Full · waitlist 0/1"));
 }
 
 #[tokio::test]
@@ -2185,6 +2270,7 @@ async fn identity_selection_requires_an_existing_id() {
                 Request::builder()
                     .method("POST")
                     .uri("/users/select")
+                    .header("sec-fetch-site", "same-origin")
                     .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                     .body(Body::from(format!("selected_user_id={id}")))
                     .unwrap(),
@@ -2246,6 +2332,7 @@ async fn new_name_validation_and_empty_state_are_clear() {
                 Request::builder()
                     .method("POST")
                     .uri("/users/select")
+                    .header("sec-fetch-site", "same-origin")
                     .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                     .body(Body::from(format!("new_user_name={name}")))
                     .unwrap(),
@@ -2366,6 +2453,7 @@ async fn htmx_name_selection_uses_full_page_redirect_and_persistent_cookie() {
             Request::builder()
                 .method("POST")
                 .uri("/users/select")
+                .header("sec-fetch-site", "same-origin")
                 .header("hx-request", "true")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::from("selected_user_id=2"))
@@ -2393,6 +2481,7 @@ async fn logout_clears_identity_without_removing_bookings() {
             Request::builder()
                 .method("POST")
                 .uri("/users/logout")
+                .header("sec-fetch-site", "same-origin")
                 .header(header::COOKIE, "user_id=2")
                 .body(Body::empty())
                 .unwrap(),
@@ -2441,6 +2530,7 @@ async fn explicit_selection_uses_id_when_legacy_names_differ_only_in_case() {
                 Request::builder()
                     .method("POST")
                     .uri("/users/select")
+                    .header("sec-fetch-site", "same-origin")
                     .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                     .body(Body::from(format!(
                         "selected_user_id={selected_id}&existing_user_name={name}"
@@ -2480,6 +2570,7 @@ async fn typed_name_without_an_explicit_selection_cannot_choose_an_account() {
                 Request::builder()
                     .method("POST")
                     .uri("/users/select")
+                    .header("sec-fetch-site", "same-origin")
                     .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                     .body(Body::from(form))
                     .unwrap(),
@@ -2636,4 +2727,351 @@ async fn logged_out_or_deleted_cookie_cannot_act_on_a_remembered_page() {
             assert_eq!(booking_state(&pool).await, before);
         }
     }
+}
+
+/// Builds a plain form post, as a browser sends it without JavaScript.
+///
+/// Each request uses its own client address, so the per-IP rate limits do not apply.
+fn plain_post(uri: &str, cookie: &str, site: Option<&str>, body: &str) -> Request<Body> {
+    static CLIENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    let client = CLIENT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut request = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header(header::COOKIE, cookie)
+        .header(
+            "x-forwarded-for",
+            format!("10.9.{}.{}", client / 250, client % 250 + 1),
+        )
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+    if let Some(site) = site {
+        request = request.header("sec-fetch-site", site);
+    }
+    request.body(Body::from(body.to_owned())).unwrap()
+}
+
+#[tokio::test]
+async fn plain_signup_redirects_to_the_card_and_htmx_still_gets_the_card() {
+    let pool = test_pool().await;
+    let app = app_with_pool(pool.clone());
+    let response = app
+        .clone()
+        .oneshot(plain_post(
+            "/slots/3/signup?as=6",
+            "user_id=6",
+            Some("same-origin"),
+            "",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/slots#slot-3");
+    let slot = db::find_slot(&pool, 3).await.unwrap().unwrap();
+    assert!(slot.player_ids().contains(&6));
+
+    // A form for member 7 after the cookie changed to member 8 still fails.
+    let before = booking_state(&pool).await;
+    let response = app
+        .clone()
+        .oneshot(plain_post(
+            "/slots/3/signup?as=7",
+            "user_id=8",
+            Some("same-origin"),
+            "",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let body = response_body_string(response).await;
+    assert!(body.contains("Your selected name changed"), "{body}");
+    assert!(body.contains("href=\"/slots\""), "{body}");
+    assert_eq!(booking_state(&pool).await, before);
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/slots/3/signup")
+                .header(header::COOKIE, "user_id=7")
+                .header("x-hoopline-user", "7")
+                .header("hx-request", "true")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response_body_string(response).await;
+    assert!(body.contains("id=\"slot-3\""), "{body}");
+    assert!(body.contains("Booking saved."), "{body}");
+}
+
+#[tokio::test]
+async fn plain_admin_roster_posts_redirect_to_the_card() {
+    let pool = test_pool().await;
+    let app = app_with_pool(pool.clone());
+    let admin = "user_id=1; admin_session=test-session";
+    let response = app
+        .clone()
+        .oneshot(plain_post(
+            "/admin/slots/1/add?as=1",
+            admin,
+            Some("same-origin"),
+            "user_id=7&revision=0&list=waitlist",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/slots#slot-1");
+    let response = app
+        .oneshot(plain_post(
+            "/admin/slots/1/remove/7?as=1",
+            admin,
+            Some("same-origin"),
+            "revision=1",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
+    assert_eq!(slot.waitlist_ids(), Vec::<i64>::new());
+}
+
+#[tokio::test]
+async fn cross_site_plain_posts_are_rejected_without_changes() {
+    let pool = test_pool().await;
+    insert_waitlist_booking(&pool, 3, 4, 1).await;
+    let app = app_with_pool(pool.clone());
+    let before = booking_state(&pool).await;
+    let users_before: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let admin = "user_id=1; admin_session=test-session";
+    for site in [Some("cross-site"), Some("same-site"), None] {
+        for (uri, cookie, body) in [
+            ("/slots/3/signup?as=6", "user_id=6", ""),
+            ("/slots/1/cancel?as=2", "user_id=2", ""),
+            (
+                "/admin/slots/3/add?as=1",
+                admin,
+                "user_id=7&revision=1&list=players",
+            ),
+            ("/admin/slots/1/remove/2?as=1", admin, "revision=0"),
+            (
+                "/admin/slots/3/move/4?as=1",
+                admin,
+                "revision=1&direction=down",
+            ),
+            ("/admin/slots/3/promote/4?as=1", admin, "revision=1"),
+            ("/admin/slots/generate?as=1", admin, ""),
+            ("/users/select", "user_id=2", "selected_user_id=3"),
+            ("/users/select", "", "member_name=Ben"),
+            ("/users/select", "", "new_user_name=Mallory"),
+            ("/users/logout", "user_id=2", ""),
+            ("/admin/logout", admin, ""),
+            ("/admin/login", "user_id=1", "user_id=1&password=wrong"),
+            ("/language", "user_id=2", "locale=de&return_to=%2Fslots"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(plain_post(uri, cookie, site, body))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{uri} {site:?}");
+            assert!(
+                !response.headers().contains_key(header::SET_COOKIE),
+                "{uri} {site:?}"
+            );
+        }
+    }
+    assert_eq!(booking_state(&pool).await, before);
+    let users_after: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(users_after, users_before);
+    let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM admin_sessions")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(sessions, 1);
+    // The cross-site login attempts did not count toward the member lockout.
+    let failures: i64 = sqlx::query_scalar("SELECT count(*) FROM admin_login_failures")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(failures, 0);
+}
+
+#[tokio::test]
+async fn cancel_without_javascript_asks_first_then_cancels() {
+    let pool = test_pool().await;
+    let app = app_with_pool(pool.clone());
+    let get = |uri: &str, cookie: &str| {
+        Request::builder()
+            .uri(uri)
+            .header(header::COOKIE, cookie)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let card = response_body_string(
+        app.clone()
+            .oneshot(get("/slots", "user_id=2"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(
+        card.contains(r#"action="/slots/1/cancel" method="get" hx-post="/slots/1/cancel""#),
+        "{card}"
+    );
+    assert!(card.contains(r#"action="/slots/3/signup"#) || card.contains("/slots/3/cancel"));
+
+    let response = app
+        .clone()
+        .oneshot(get("/slots/1/cancel", "user_id=2"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let page = response_body_string(response).await;
+    assert!(page.contains("Cancel your booking for "), "{page}");
+    assert!(page.contains(" at Luisenschule?"), "{page}");
+    assert!(
+        page.contains(r#"action="/slots/1/cancel?as=2" method="post""#),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"href="/slots#slot-1">Keep booking"#),
+        "{page}"
+    );
+    // Viewing the page changes nothing.
+    assert!(
+        db::find_slot(&pool, 1)
+            .await
+            .unwrap()
+            .unwrap()
+            .player_ids()
+            .contains(&2)
+    );
+
+    // A member who is not on the game goes back to the card.
+    let response = app
+        .clone()
+        .oneshot(get("/slots/1/cancel", "user_id=7"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/slots#slot-1");
+
+    let response = app
+        .oneshot(plain_post(
+            "/slots/1/cancel?as=2",
+            "user_id=2",
+            Some("same-origin"),
+            "",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/slots#slot-1");
+    assert!(
+        !db::find_slot(&pool, 1)
+            .await
+            .unwrap()
+            .unwrap()
+            .player_ids()
+            .contains(&2)
+    );
+}
+
+#[tokio::test]
+async fn sign_in_without_javascript_needs_an_exact_name() {
+    let pool = test_pool().await;
+    let legacy: i64 =
+        sqlx::query_scalar("INSERT INTO users (name, is_admin) VALUES ('chris', 0) RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let app = app_with_pool(pool);
+    let signed_in = |response: &axum::response::Response| {
+        response.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    for (form, expected) in [
+        // Case does not matter when only one member has the name.
+        ("member_name=ben", "user_id=2".to_owned()),
+        ("member_name=++Jamali++", "user_id=10".to_owned()),
+        // Names that differ only in case need the exact spelling.
+        ("member_name=Chris", "user_id=3".to_owned()),
+        ("member_name=chris", format!("user_id={legacy}")),
+        // The selected ID wins over the typed name.
+        ("selected_user_id=4&member_name=Ben", "user_id=4".to_owned()),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(plain_post("/users/select", "", Some("same-origin"), form))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER, "{form}");
+        assert_eq!(signed_in(&response), expected, "{form}");
+    }
+    for form in ["member_name=CHRIS", "member_name=Be", "member_name=Jmali"] {
+        let response = app
+            .clone()
+            .oneshot(plain_post("/users/select", "", Some("same-origin"), form))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{form}");
+        assert!(!response.headers().contains_key(header::SET_COOKIE));
+        let body = response_body_string(response).await;
+        assert!(body.contains("Type your name exactly"), "{body}");
+    }
+    let response = app
+        .oneshot(plain_post(
+            "/users/select",
+            "",
+            Some("same-origin"),
+            "member_name=++",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn generation_report_in_the_url_shows_only_typed_values() {
+    let pool = test_pool().await;
+    let schedule: i64 = sqlx::query_scalar("SELECT id FROM slot_schedules ORDER BY id LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let venue: String = sqlx::query_scalar("SELECT venue FROM slot_schedules WHERE id = ?")
+        .bind(schedule)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let app = app_with_pool(pool);
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair("created", "2");
+    query.append_pair("skipped", "duplicate,2026-12-10,999999");
+    query.append_pair("skipped", "duplicate,2026-12-10,Fake venue");
+    query.append_pair("skipped", "Call this number now");
+    for _ in 0..30 {
+        query.append_pair("skipped", &format!("duplicate,2026-12-10,{schedule}"));
+    }
+    let page = schedule_after_redirect(&app, &format!("/admin/schedule?{}", query.finish())).await;
+    assert!(page.contains("Created 2 games."), "{page}");
+    assert!(!page.contains("Fake venue"), "{page}");
+    assert!(!page.contains("Call this number"), "{page}");
+    let skipped = format!("Skipped {venue} on 2026-12-10");
+    assert_eq!(page.matches(&skipped).count(), 20, "{page}");
+    // A count that is not a small number shows no report.
+    let page = schedule_after_redirect(&app, "/admin/schedule?created=99999999999").await;
+    assert!(!page.contains("generation-result"), "{page}");
 }

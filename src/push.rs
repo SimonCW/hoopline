@@ -919,6 +919,7 @@ mod tests {
                 .clone()
                 .oneshot(
                     Request::post("/language")
+                        .header("sec-fetch-site", "same-origin")
                         .header(
                             header::COOKIE,
                             format!("user_id={user}; push_device={}.{revision}", token(1)),

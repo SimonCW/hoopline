@@ -15,7 +15,7 @@ test('a player can book, refresh, and cancel in German without changing identity
   await page.getByRole('button', { name: 'Weiter', exact: true }).click();
 
   const card = page.locator('#slot-2');
-  await expect(card.getByRole('heading', { level: 3 })).toHaveText('Di., 08.01.2030 · 20:00 Uhr');
+  await expect(card.getByRole('heading', { level: 3 })).toHaveText('Morgen · 20:00–22:00 Uhr');
   await card.getByRole('button', { name: 'Anmelden', exact: true }).click();
   await expect(card.getByTestId('booking-status')).toHaveText('Dabei 🏀');
   await expect(page.locator('#announcements')).toHaveText(/Anmeldung gespeichert/);
@@ -29,7 +29,7 @@ test('a player can book, refresh, and cancel in German without changing identity
   });
   await card.getByRole('button', { name: 'Anmeldung zurückziehen' }).click();
   expect(await dialogText).toMatch(/^Anmeldung zurückziehen\?/);
-  await expect(card.getByTestId('booking-status')).toHaveText('Nicht angemeldet');
+  await expect(card.getByTestId('booking-status')).toHaveText(/^Noch \d+ Plätze? frei$/);
   await expect(page.locator('#announcements')).toHaveText(/Anmeldung zurückgezogen/);
 
   await page.goto('/slots#slot-2');
@@ -37,7 +37,7 @@ test('a player can book, refresh, and cancel in German without changing identity
   await expect(page).toHaveURL(/\/slots#slot-2$/);
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   await expect(page.locator('.identity-name')).toHaveText('Jamali');
-  await expect(card.getByTestId('booking-status')).toHaveText('Not booked');
+  await expect(card.getByTestId('booking-status')).toHaveText(/^\d+ spots? left$/);
 });
 
 test('admin pages keep German through login, updates, and validation', async ({ app }) => {

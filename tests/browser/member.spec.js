@@ -108,7 +108,7 @@ test('compact cards, remembered identity, signup and safe cancellation', async (
   await expect(card.getByTestId('booking-status')).toHaveText('Confirmed 🏀');
   page.once('dialog', dialog => dialog.accept());
   await card.getByRole('button', { name: 'Cancel booking' }).click();
-  await expect(card.getByTestId('booking-status')).toHaveText('Not booked');
+  await expect(card.getByTestId('booking-status')).toHaveText(/^\d+ spots? left$/);
   await expect(card.locator('[data-feedback]')).toContainText('Booking cancelled');
 });
 
@@ -153,6 +153,62 @@ test('compact overview header shows the brand above a highlighted member greetin
   await expect(header.locator('.member-greeting > strong')).toHaveText(name);
 });
 
+test('header buttons do not wrap and the name pill stays on one line', async ({ page }) => {
+  const name = await createMember(page);
+  const header = page.locator('#user-selector');
+  const refresh = header.getByRole('button', { name: 'Refresh slots' });
+  await expect(refresh).toHaveAttribute('title', 'Refresh slots');
+  await expect(header.locator('.identity-name')).toHaveAttribute('title', name);
+  for (const width of [320, 390, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    const layout = await header.evaluate(element => {
+      const lineHeight = node => parseFloat(getComputedStyle(node).lineHeight);
+      const pill = element.querySelector('.identity-name');
+      return {
+        buttons: [...element.querySelectorAll('.btn')].map(button => {
+          const label = [...button.childNodes].find(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim());
+          const range = document.createRange();
+          if (label) range.selectNodeContents(label);
+          return { height: button.getBoundingClientRect().height, lines: label ? range.getClientRects().length : 1 };
+        }),
+        pillLines: pill.getClientRects().length,
+        pillHeight: pill.getBoundingClientRect().height,
+        pillLineHeight: lineHeight(pill),
+      };
+    });
+    for (const button of layout.buttons) {
+      expect(button.height).toBeGreaterThanOrEqual(44);
+      expect(button.lines).toBe(1);
+    }
+    expect(layout.pillLines).toBe(1);
+    expect(layout.pillHeight).toBeLessThan(layout.pillLineHeight * 2);
+  }
+  const icon = await refresh.boundingBox();
+  expect(icon.width).toBeLessThanOrEqual(48);
+});
+
+test('desktop shows one centered column with a two-column roster', async ({ page }) => {
+  await createMember(page);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const cards = page.getByTestId('slot-card');
+  expect(await cards.count()).toBeGreaterThan(1);
+  const boxes = await cards.evaluateAll(elements => elements.map(element => element.getBoundingClientRect().toJSON()));
+  for (const box of boxes) {
+    expect(box.x).toBeCloseTo(boxes[0].x, 0);
+    expect(box.width).toBeLessThanOrEqual(41 * 16);
+    expect(Math.abs((box.x + box.width / 2) - 640)).toBeLessThan(2);
+  }
+  for (let index = 1; index < boxes.length; index += 1) {
+    expect(boxes[index].y).toBeGreaterThan(boxes[index - 1].y + boxes[index - 1].height - 1);
+  }
+  const card = cards.first();
+  await card.locator('.roster > summary').click();
+  const [players, waitlist] = await card.locator('.roster-columns > section').evaluateAll(sections =>
+    sections.map(section => section.getBoundingClientRect().toJSON()));
+  expect(waitlist.x).toBeGreaterThan(players.x + players.width - 1);
+  expect(waitlist.y).toBeCloseTo(players.y, 0);
+});
+
 test('phone widths, long names, touch targets and keyboard selection', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByTestId('slot-card')).toHaveCount(0);
@@ -189,7 +245,7 @@ test('failed booking stays unchanged and shows a local error', async ({ page }) 
   await card.getByRole('button', { name: 'Sign Up', exact: true }).click();
   await expect(card.getByRole('alert')).toHaveText('The list changed. Refresh and try again.');
   await expect(card.getByRole('alert')).toBeFocused();
-  await expect(card.getByTestId('booking-status')).toHaveText('Not booked');
+  await expect(card.getByTestId('booking-status')).toHaveText(/^\d+ spots? left$/);
   await expect(card.locator('[data-feedback]')).toHaveCount(0);
   await expect(card.getByRole('button', { name: 'Sign Up', exact: true })).toBeEnabled();
 });
@@ -200,7 +256,7 @@ test('network failure stays unchanged and permits retry', async ({ page }) => {
   await page.route('**/slots/*/signup', route => route.abort('failed'));
   await card.getByRole('button', { name: 'Sign Up', exact: true }).click();
   await expect(card.getByRole('alert')).toContainText('Connection failed');
-  await expect(card.getByTestId('booking-status')).toHaveText('Not booked');
+  await expect(card.getByTestId('booking-status')).toHaveText(/^\d+ spots? left$/);
   await expect(card.getByRole('button', { name: 'Sign Up', exact: true })).toBeEnabled();
   await expect(page.getByTestId('slot-card').nth(1).getByRole('button', { name: 'Sign Up', exact: true })).toBeEnabled();
   await expect(page.getByRole('button', { name: 'Refresh slots' })).toBeEnabled();
@@ -233,7 +289,7 @@ test('slow request disables repeat submits and keeps roster open', async ({ page
   await expect(card.locator('h3')).toBeFocused();
   page.once('dialog', dialog => dialog.accept());
   await card.getByRole('button', { name: 'Cancel booking' }).click();
-  await expect(card.getByTestId('booking-status')).toHaveText('Not booked');
+  await expect(card.getByTestId('booking-status')).toHaveText(/^\d+ spots? left$/);
 });
 
 test('focus refresh discovers a booking made in another session', async ({ page, request }) => {
@@ -243,12 +299,12 @@ test('focus refresh discovers a booking made in another session', async ({ page,
   const card = page.getByTestId('slot-card').first();
   const slotId = (await card.getAttribute('id')).replace('slot-', '');
   await request.post(`/slots/${slotId}/signup`, { headers: { Cookie: cookie, 'X-Hoopline-User': identity.value } });
-  await expect(card.getByTestId('booking-status')).toHaveText('Not booked');
+  await expect(card.getByTestId('booking-status')).toHaveText(/^\d+ spots? left$/);
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(card.getByTestId('booking-status')).toHaveText('Confirmed 🏀');
   page.once('dialog', dialog => dialog.accept());
   await card.getByRole('button', { name: 'Cancel booking' }).click();
-  await expect(card.getByTestId('booking-status')).toHaveText('Not booked');
+  await expect(card.getByTestId('booking-status')).toHaveText(/^\d+ spots? left$/);
 });
 
 test('member forms and expanded rosters pass automated accessibility checks', async ({ page }) => {
@@ -270,7 +326,7 @@ test('member forms and expanded rosters pass automated accessibility checks', as
   expect(bookedResults.violations).toEqual([]);
   page.once('dialog', dialog => dialog.accept());
   await card.getByRole('button', { name: 'Cancel booking' }).click();
-  await expect(card.getByTestId('booking-status')).toHaveText('Not booked');
+  await expect(card.getByTestId('booking-status')).toHaveText(/^\d+ spots? left$/);
 });
 
 test('a focus refresh during an older response is not lost', async ({ page, baseURL }) => {
@@ -321,7 +377,7 @@ test('failed cancellation keeps the booking and hides old success feedback', asy
   await page.unroute('**/slots/*/cancel');
   page.once('dialog', dialog => dialog.accept());
   await card.getByRole('button', { name: 'Cancel booking' }).click();
-  await expect(card.getByTestId('booking-status')).toHaveText('Not booked');
+  await expect(card.getByTestId('booking-status')).toHaveText(/^\d+ spots? left$/);
 });
 
 test('fuzzy search allows explicit pointer selection and does not guess a user', async ({ page }) => {
@@ -370,7 +426,7 @@ test('cookie remembers a member until logout, without cancelling their booking',
   await expect(card.getByTestId('booking-status')).toHaveText('Confirmed 🏀');
   page.once('dialog', dialog => dialog.accept());
   await card.getByRole('button', { name: 'Cancel booking' }).click();
-  await expect(card.getByTestId('booking-status')).toHaveText('Not booked');
+  await expect(card.getByTestId('booking-status')).toHaveText(/^\d+ spots? left$/);
 });
 
 test('logout in another tab returns the overview to name selection on focus', async ({ page, context }) => {
@@ -423,12 +479,12 @@ for (const action of ['signup', 'cancel']) {
     await expect(page.locator('#booking-request-status')).toBeHidden();
     if (action === 'cancel') page.once('dialog', dialog => dialog.accept());
     await button.click();
-    await expect(card.getByTestId('booking-status')).toHaveText(action === 'signup' ? 'Confirmed 🏀' : 'Not booked');
+    await expect(card.getByTestId('booking-status')).toHaveText(action === 'signup' ? 'Confirmed 🏀' : /^\d+ spots? left$/);
     expect(requests).toHaveLength(1);
     if (action === 'signup') {
       page.once('dialog', dialog => dialog.accept());
       await card.getByRole('button', { name: 'Cancel booking' }).click();
-      await expect(card.getByTestId('booking-status')).toHaveText('Not booked');
+      await expect(card.getByTestId('booking-status')).toHaveText(/^\d+ spots? left$/);
     }
   });
 }
@@ -499,7 +555,7 @@ test('a failed refresh restores booking controls and shows a visible error', asy
   await expect(button).toBeEnabled();
   await expect(page.getByRole('button', { name: 'Refresh slots' })).toBeEnabled();
   await expect(page.locator('#booking-request-status')).toBeHidden();
-  await expect(page.getByTestId('slot-card').first().getByTestId('booking-status')).toHaveText('Not booked');
+  await expect(page.getByTestId('slot-card').first().getByTestId('booking-status')).toHaveText(/^\d+ spots? left$/);
 });
 
 test('background refresh keeps layout and expanded rosters stable through the first frame', async ({ page }) => {
@@ -555,7 +611,7 @@ test('booking feedback does not resize the card or button', async ({ page }) => 
   await expect(page.locator('#announcements')).toContainText('Booking saved');
   page.once('dialog', dialog => dialog.accept());
   await card.getByRole('button', { name: 'Cancel booking' }).click();
-  await expect(card.getByTestId('booking-status')).toHaveText('Not booked');
+  await expect(card.getByTestId('booking-status')).toHaveText(/^\d+ spots? left$/);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   expect(await card.locator('.slot-actions button').evaluate(button => getComputedStyle(button).transitionDuration)).toBe('0s');
 });
@@ -633,7 +689,7 @@ for (const action of ['signup', 'cancel']) {
     expect(headers['x-hoopline-user']).toBe(oldId);
     expect(headers.cookie).toContain(`user_id=${newId}`);
     await expect(card.getByRole('alert')).toContainText('Your selected name changed');
-    await expect(card.getByTestId('booking-status')).toHaveText(action === 'signup' ? 'Not booked' : 'Confirmed 🏀');
+    await expect(card.getByTestId('booking-status')).toHaveText(action === 'signup' ? /^\d+ spots? left$/ : 'Confirmed 🏀');
     // Both accounts must be unchanged, not merely the stale card in this tab.
     for (const id of [oldId, newId]) {
       const headers = { Cookie: `user_id=${id}`, 'X-Hoopline-User': id };
@@ -643,12 +699,12 @@ for (const action of ['signup', 'cancel']) {
     await page.unroute('**/slots/fragment');
     await page.getByRole('button', { name: 'Refresh slots' }).click();
     await expect(page.locator('.identity-name')).toHaveText(newName);
-    await expect(card.getByTestId('booking-status')).toHaveText('Not booked');
+    await expect(card.getByTestId('booking-status')).toHaveText(/^\d+ spots? left$/);
     await card.getByRole('button', { name: 'Sign Up', exact: true }).click();
     await expect(card.getByTestId('booking-status')).toHaveText('Confirmed 🏀');
     page.once('dialog', dialog => dialog.accept());
     await card.getByRole('button', { name: 'Cancel booking' }).click();
-    await expect(card.getByTestId('booking-status')).toHaveText('Not booked');
+    await expect(card.getByTestId('booking-status')).toHaveText(/^\d+ spots? left$/);
     await otherTab.close();
   });
 }

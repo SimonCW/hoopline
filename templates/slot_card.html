@@ -8,7 +8,7 @@
             {% if slot.is_override %}<p class="muted">{{ lang.text.changed_game }}</p>{% endif %}
         </div>
         <div class="booking-state">
-            <p class="booking-status {% if slot.user_is_signed_up(current_user_id) %}is-booked{% endif %}" data-testid="booking-status">{{ lang.locale.booking_status(slot, current_user_id.as_ref()) }}</p>
+            <p class="booking-status status-{{ slot.status_kind(*current_user_id) }}" data-testid="booking-status">{{ lang.locale.booking_status(slot, current_user_id.as_ref()) }}</p>
             {% if !admin_mode && !slot.has_started() && slot.user_is_waitlisted(current_user_id) %}
             <details class="waitlist-alerts" data-waitlist-alerts hidden>
                 <summary title="{{ lang.text.alert_off }}">
@@ -26,10 +26,7 @@
             {% endif %}
         </div>
     </div>
-    <div class="availability" aria-label="{{ lang.text.availability }}">
-        <span>{{ lang.locale.player_capacity(slot) }}</span>
-        <span>{{ lang.locale.waitlist_capacity(slot) }}</span>
-    </div>
+    <div class="capacity-bar{% if slot.players_full() %} is-full{% endif %}" aria-hidden="true"><span style="width: {{ slot.player_fill_percent() }}%"></span></div>
     <div class="slot-actions">
         {% if admin_mode %}
         <a class="btn btn-secondary" href="/admin/slots/{{ slot.id }}/edit">{{ lang.text.edit_game }}</a>
@@ -38,18 +35,16 @@
         {% elif current_user_id.is_none() %}
         <a class="btn btn-primary" href="#user-selector">{{ lang.text.select_to_join }}</a>
         {% elif slot.user_is_signed_up(current_user_id) %}
-        <form hx-post="/slots/{{ slot.id }}/cancel" hx-confirm="{{ lang.text.confirm_cancel }}">
+        <form action="/slots/{{ slot.id }}/cancel" method="get" hx-post="/slots/{{ slot.id }}/cancel" hx-confirm="{{ lang.text.confirm_cancel }}">
             <button id="slot-action-{{ slot.id }}" type="submit" class="btn btn-secondary">{{ lang.text.cancel_booking }}</button>
         </form>
         {% elif slot.can_accept_signup() %}
-        <form data-signup {% if slot.players.len() >= slot.max_players %}data-join-waitlist{% endif %} hx-post="/slots/{{ slot.id }}/signup">
+        <form data-signup {% if slot.players.len() >= slot.max_players %}data-join-waitlist{% endif %} action="/slots/{{ slot.id }}/signup?as={{ current_user_id.unwrap_or_default() }}" method="post" hx-post="/slots/{{ slot.id }}/signup">
             <button id="slot-action-{{ slot.id }}" type="submit" class="btn btn-primary">{% if slot.players.len() < slot.max_players %}{{ lang.text.signup }}{% else %}{{ lang.text.join_waitlist }}{% endif %}</button>
             {% if slot.players.len() >= slot.max_players %}
             <p class="muted" data-alert-hint hidden>{{ lang.text.alert_hint }}</p>
             {% endif %}
         </form>
-        {% else %}
-        <p>{{ lang.text.lists_full }}</p>
         {% endif %}
     </div>
     {% if !feedback.is_empty() %}
@@ -59,7 +54,7 @@
     {% if admin_mode %}
     <details class="admin-add">
         <summary>{{ lang.text.add_a_member }}</summary>
-        <form hx-post="/admin/slots/{{ slot.id }}/add" class="admin-add-form">
+        <form action="/admin/slots/{{ slot.id }}/add?as={{ current_user_id.unwrap_or_default() }}" method="post" hx-post="/admin/slots/{{ slot.id }}/add" class="admin-add-form">
             <input type="hidden" name="revision" value="{{ slot.revision }}">
             <label for="add-user-{{ slot.id }}">{{ lang.text.member }}</label>
             <div class="name-search" data-name-search data-require-selection
@@ -95,7 +90,7 @@
                         <span class="member-name">{{ entry.name }}</span>
                         {% if admin_mode && current_user_is_admin %}
                         <div class="admin-actions">
-                            <form hx-post="/admin/slots/{{ slot.id }}/remove/{{ entry.user_id }}" hx-confirm="{{ lang.text.confirm_remove_player }}">
+                            <form action="/admin/slots/{{ slot.id }}/remove/{{ entry.user_id }}?as={{ current_user_id.unwrap_or_default() }}" method="post" hx-post="/admin/slots/{{ slot.id }}/remove/{{ entry.user_id }}" hx-confirm="{{ lang.text.confirm_remove_player }}">
                                 <input type="hidden" name="revision" value="{{ slot.revision }}">
                                 <button type="submit" class="btn btn-small btn-danger-text" aria-label="{{ lang.locale.remove_member(entry.name) }}">{{ lang.text.remove }}</button>
                             </form>
@@ -116,23 +111,23 @@
                         <span class="member-name">{{ entry.name }}</span>
                         {% if admin_mode && current_user_is_admin %}
                         <div class="admin-actions">
-                            <form hx-post="/admin/slots/{{ slot.id }}/move/{{ entry.user_id }}">
+                            <form action="/admin/slots/{{ slot.id }}/move/{{ entry.user_id }}?as={{ current_user_id.unwrap_or_default() }}" method="post" hx-post="/admin/slots/{{ slot.id }}/move/{{ entry.user_id }}">
                                 <input type="hidden" name="revision" value="{{ slot.revision }}">
                                 <input type="hidden" name="direction" value="up">
                                 <button type="submit" class="btn btn-small" aria-label="{{ lang.locale.move_up(entry.name) }}" {% if loop.first %}disabled{% endif %}>{{ lang.text.up }}</button>
                             </form>
-                            <form hx-post="/admin/slots/{{ slot.id }}/move/{{ entry.user_id }}">
+                            <form action="/admin/slots/{{ slot.id }}/move/{{ entry.user_id }}?as={{ current_user_id.unwrap_or_default() }}" method="post" hx-post="/admin/slots/{{ slot.id }}/move/{{ entry.user_id }}">
                                 <input type="hidden" name="revision" value="{{ slot.revision }}">
                                 <input type="hidden" name="direction" value="down">
                                 <button type="submit" class="btn btn-small" aria-label="{{ lang.locale.move_down(entry.name) }}" {% if loop.last %}disabled{% endif %}>{{ lang.text.down }}</button>
                             </form>
                             {% if slot.can_promote_from_waitlist() %}
-                            <form hx-post="/admin/slots/{{ slot.id }}/promote/{{ entry.user_id }}">
+                            <form action="/admin/slots/{{ slot.id }}/promote/{{ entry.user_id }}?as={{ current_user_id.unwrap_or_default() }}" method="post" hx-post="/admin/slots/{{ slot.id }}/promote/{{ entry.user_id }}">
                                 <input type="hidden" name="revision" value="{{ slot.revision }}">
                                 <button type="submit" class="btn btn-small" aria-label="{{ lang.locale.promote_member(entry.name) }}">{{ lang.text.promote }}</button>
                             </form>
                             {% endif %}
-                            <form hx-post="/admin/slots/{{ slot.id }}/remove/{{ entry.user_id }}" hx-confirm="{{ lang.text.confirm_remove_waiter }}">
+                            <form action="/admin/slots/{{ slot.id }}/remove/{{ entry.user_id }}?as={{ current_user_id.unwrap_or_default() }}" method="post" hx-post="/admin/slots/{{ slot.id }}/remove/{{ entry.user_id }}" hx-confirm="{{ lang.text.confirm_remove_waiter }}">
                                 <input type="hidden" name="revision" value="{{ slot.revision }}">
                                 <button type="submit" class="btn btn-small btn-danger-text" aria-label="{{ lang.locale.remove_member(entry.name) }}">{{ lang.text.remove }}</button>
                             </form>

@@ -38,7 +38,7 @@ pub(crate) enum Actor {
     Admin(AdminId),
 }
 
-/// The member ID of an admin with a valid admin session.
+/// The member ID of the acting admin. Get it from `AdminIdentity::admin_id()`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct AdminId(pub(crate) i64);
 
@@ -187,6 +187,8 @@ pub(crate) struct GameEdit {
     pub datetime: DateTime<Utc>,
     pub venue: String,
     pub map_url: Option<String>,
+    /// The new game length in minutes. `None` keeps the current length.
+    pub duration_minutes: Option<i64>,
     /// What happens to existing bookings when the time or venue changes.
     pub bookings: Option<BookingsChoice>,
 }
@@ -202,14 +204,18 @@ pub(crate) async fn edit_game(
     if edit.datetime <= now {
         return Err(AppError::BadRequest(Problem::PastGameTime));
     }
-    let row = sqlx::query("SELECT datetime, venue, map_url, schedule_id FROM slots WHERE id = ?")
-        .bind(edit.slot_id)
-        .fetch_one(&mut *tx)
-        .await?;
+    let row = sqlx::query(
+        "SELECT datetime, venue, map_url, duration_minutes, schedule_id FROM slots WHERE id = ?",
+    )
+    .bind(edit.slot_id)
+    .fetch_one(&mut *tx)
+    .await?;
     let old_datetime: String = row.try_get("datetime")?;
     let old_venue: String = row.try_get("venue")?;
     let old_map_url: String = row.try_get("map_url")?;
     let map_url = edit.map_url.as_deref().unwrap_or(&old_map_url);
+    let old_duration: i64 = row.try_get("duration_minutes")?;
+    let duration = edit.duration_minutes.unwrap_or(old_duration);
     let old = DateTime::parse_from_rfc3339(&old_datetime)
         .map_err(|_| AppError::BadRequest(Problem::InvalidExistingTime))?;
     let old = old.with_timezone(&Utc);
@@ -223,12 +229,16 @@ pub(crate) async fn edit_game(
         new_venue: edit.venue.clone(),
         old_map_url: old_map_url.clone(),
         new_map_url: map_url.to_owned(),
+        old_duration_minutes: Some(old_duration),
+        new_duration_minutes: Some(duration),
         bookings: None,
     };
     if old == edit.datetime && old_venue == edit.venue {
-        if old_map_url != map_url {
-            sqlx::query("UPDATE slots SET map_url = ?, revision = revision + 1 WHERE id = ?")
+        // The start and venue stay, so bookings stay valid without a choice.
+        if old_map_url != map_url || old_duration != duration {
+            sqlx::query("UPDATE slots SET map_url = ?, duration_minutes = ?, revision = revision + 1 WHERE id = ?")
                 .bind(map_url)
+                .bind(duration)
                 .bind(edit.slot_id)
                 .execute(&mut *tx)
                 .await?;
@@ -263,9 +273,9 @@ pub(crate) async fn edit_game(
     if edit.bookings == Some(BookingsChoice::Clear) {
         clear_bookings_for_edit(&mut tx, admin, edit.slot_id, now).await?;
     }
-    sqlx::query("UPDATE slots SET datetime = ?, venue = ?, map_url = ?, is_override = 1, revision = revision + 1 WHERE id = ?")
+    sqlx::query("UPDATE slots SET datetime = ?, venue = ?, map_url = ?, duration_minutes = ?, is_override = 1, revision = revision + 1 WHERE id = ?")
         .bind(edit.datetime.to_rfc3339_opts(SecondsFormat::Secs, true))
-        .bind(&edit.venue).bind(map_url).bind(edit.slot_id).execute(&mut *tx).await?;
+        .bind(&edit.venue).bind(map_url).bind(duration).bind(edit.slot_id).execute(&mut *tx).await?;
     record_game_edit(&mut tx, admin.0, edit.slot_id, edit.datetime, &details, now).await?;
     tx.commit().await?;
     Ok(())
@@ -343,6 +353,7 @@ struct SlotSchedule {
     map_url: String,
     max_players: i64,
     max_waitlist: i64,
+    duration_minutes: i64,
 }
 
 /// Initializes a `SQLite` pool, enables foreign keys, and runs migrations.
@@ -519,25 +530,86 @@ pub(crate) struct GenerationReport {
     pub warnings: Vec<GenerationWarning>,
 }
 
-pub(crate) enum GenerationWarning {
-    InvalidTime { venue: String, date: NaiveDate },
-    Duplicate { venue: String, date: NaiveDate },
+/// Why generation skipped a game.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SkipReason {
+    /// The local time does not exist or is ambiguous because of daylight saving.
+    InvalidTime,
+    /// Another generated game uses this time and venue.
+    Duplicate,
+}
+
+impl SkipReason {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::InvalidTime => "invalid",
+            Self::Duplicate => "duplicate",
+        }
+    }
+
+    fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "invalid" => Some(Self::InvalidTime),
+            "duplicate" => Some(Self::Duplicate),
+            _ => None,
+        }
+    }
+}
+
+/// One game that generation skipped.
+pub(crate) struct GenerationWarning {
+    pub reason: SkipReason,
+    pub schedule_id: i64,
+    pub venue: String,
+    pub date: NaiveDate,
 }
 
 impl GenerationWarning {
+    /// Encodes the warning as `reason,date,schedule_id` for a redirect query.
+    ///
+    /// The query holds only typed values. The venue is not included; the
+    /// schedule page reads it from the schedule.
+    pub(crate) fn to_query(&self) -> String {
+        format!("{},{},{}", self.reason.code(), self.date, self.schedule_id)
+    }
+
+    /// Decodes a value from [`Self::to_query`].
+    ///
+    /// `venue_of` returns the venue of a schedule ID. Returns `None` for a
+    /// malformed value or an unknown schedule.
+    pub(crate) fn from_query(
+        value: &str,
+        venue_of: impl Fn(i64) -> Option<String>,
+    ) -> Option<Self> {
+        let mut parts = value.split(',');
+        let reason = SkipReason::from_code(parts.next()?)?;
+        let date = parts.next()?.parse().ok()?;
+        let schedule_id = parts.next()?.parse().ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            reason,
+            schedule_id,
+            venue: venue_of(schedule_id)?,
+            date,
+        })
+    }
+
     pub(crate) fn message(&self, locale: Locale) -> String {
-        match (self, locale) {
-            (Self::InvalidTime { venue, date }, Locale::En) => {
+        let Self { venue, date, .. } = self;
+        match (self.reason, locale) {
+            (SkipReason::InvalidTime, Locale::En) => {
                 format!("Skipped {venue} on {date}: local time is invalid or ambiguous.")
             }
-            (Self::Duplicate { venue, date }, Locale::En) => {
+            (SkipReason::Duplicate, Locale::En) => {
                 format!("Skipped {venue} on {date}: another game uses this time and location.")
             }
-            (Self::InvalidTime { venue, date }, Locale::De) => format!(
+            (SkipReason::InvalidTime, Locale::De) => format!(
                 "{venue} am {} übersprungen: Die Uhrzeit ist ungültig oder nicht eindeutig.",
                 date.format("%d.%m.%Y")
             ),
-            (Self::Duplicate { venue, date }, Locale::De) => format!(
+            (SkipReason::Duplicate, Locale::De) => format!(
                 "{venue} am {} übersprungen: An diesem Ort findet zur selben Zeit bereits ein Spiel statt.",
                 date.format("%d.%m.%Y")
             ),
@@ -588,7 +660,9 @@ pub(crate) async fn create_upcoming_slots_report(
                 .from_local_datetime(&target_date.and_time(time))
                 .single()
             else {
-                warnings.push(GenerationWarning::InvalidTime {
+                warnings.push(GenerationWarning {
+                    reason: SkipReason::InvalidTime,
+                    schedule_id: schedule.id,
                     venue: schedule.venue.clone(),
                     date: target_date,
                 });
@@ -604,45 +678,16 @@ pub(crate) async fn create_upcoming_slots_report(
                 .bind(&schedule.venue).bind(&datetime).bind(schedule.id).bind(target_date.to_string())
                 .fetch_one(&mut *tx).await?;
             if collision {
-                warnings.push(GenerationWarning::Duplicate {
+                warnings.push(GenerationWarning {
+                    reason: SkipReason::Duplicate,
+                    schedule_id: schedule.id,
                     venue: schedule.venue.clone(),
                     date: target_date,
                 });
                 continue;
             }
-            // Keep existing booked slots, including slots created under the old UTC schedule.
-            let day_start = Berlin
-                .from_local_datetime(&target_date.and_time(NaiveTime::MIN))
-                .single()
-                .ok_or_else(|| sqlx::Error::Protocol("invalid local date".into()))?;
-            let day_end = Berlin
-                .from_local_datetime(&(target_date + Days::new(1)).and_time(NaiveTime::MIN))
-                .single()
-                .ok_or_else(|| sqlx::Error::Protocol("invalid local date".into()))?;
-            let result = sqlx::query(
-                "INSERT INTO slots (datetime, venue, map_url, max_players, max_waitlist, schedule_id, occurrence_date)
-                 SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (
-                     SELECT 1 FROM slots WHERE schedule_id IS NULL AND venue = ?
-                     AND julianday(datetime) >= julianday(?) AND julianday(datetime) < julianday(?)
-                 ) AND NOT EXISTS (
-                     SELECT 1 FROM slot_generation_exclusions WHERE venue = ? AND local_date = ?
-                 ) ON CONFLICT DO NOTHING",
-            )
-            .bind(datetime)
-            .bind(&schedule.venue)
-            .bind(&schedule.map_url)
-            .bind(schedule.max_players)
-            .bind(schedule.max_waitlist)
-            .bind(schedule.id)
-            .bind(target_date.to_string())
-            .bind(&schedule.venue)
-            .bind(day_start.to_rfc3339())
-            .bind(day_end.to_rfc3339())
-            .bind(&schedule.venue)
-            .bind(target_date.to_string())
-            .execute(&mut *tx)
-            .await?;
-            created_count += i64::try_from(result.rows_affected()).unwrap_or_default();
+            let created = insert_generated_slot(&mut tx, schedule, &datetime, target_date).await?;
+            created_count += i64::try_from(created).unwrap_or_default();
         }
     }
 
@@ -651,6 +696,51 @@ pub(crate) async fn create_upcoming_slots_report(
         created: created_count,
         warnings,
     })
+}
+
+/// Inserts one generated game unless a manual game or an exclusion covers that date.
+///
+/// Returns the number of inserted rows, 0 or 1.
+async fn insert_generated_slot(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    schedule: &SlotSchedule,
+    datetime: &str,
+    target_date: NaiveDate,
+) -> Result<u64, sqlx::Error> {
+    // Keep existing booked slots, including slots created under the old UTC schedule.
+    let day_start = Berlin
+        .from_local_datetime(&target_date.and_time(NaiveTime::MIN))
+        .single()
+        .ok_or_else(|| sqlx::Error::Protocol("invalid local date".into()))?;
+    let day_end = Berlin
+        .from_local_datetime(&(target_date + Days::new(1)).and_time(NaiveTime::MIN))
+        .single()
+        .ok_or_else(|| sqlx::Error::Protocol("invalid local date".into()))?;
+    let result = sqlx::query(
+        "INSERT INTO slots (datetime, venue, map_url, max_players, max_waitlist, duration_minutes, schedule_id, occurrence_date)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (
+             SELECT 1 FROM slots WHERE schedule_id IS NULL AND venue = ?
+             AND julianday(datetime) >= julianday(?) AND julianday(datetime) < julianday(?)
+         ) AND NOT EXISTS (
+             SELECT 1 FROM slot_generation_exclusions WHERE venue = ? AND local_date = ?
+         ) ON CONFLICT DO NOTHING",
+    )
+    .bind(datetime)
+    .bind(&schedule.venue)
+    .bind(&schedule.map_url)
+    .bind(schedule.max_players)
+    .bind(schedule.max_waitlist)
+    .bind(schedule.duration_minutes)
+    .bind(schedule.id)
+    .bind(target_date.to_string())
+    .bind(&schedule.venue)
+    .bind(day_start.to_rfc3339())
+    .bind(day_end.to_rfc3339())
+    .bind(&schedule.venue)
+    .bind(target_date.to_string())
+    .execute(&mut **tx)
+    .await?;
+    Ok(result.rows_affected())
 }
 
 /// Returns slots with booking names split into players and waitlist.
@@ -681,6 +771,7 @@ pub async fn list_slots_at(
             s.map_url,
             s.max_players,
             s.max_waitlist,
+            s.duration_minutes,
             b.is_waitlist,
             b.user_id,
             u.name
@@ -725,6 +816,7 @@ pub async fn find_slot(pool: &SqlitePool, slot_id: i64) -> Result<Option<Slot>, 
             s.map_url,
             s.max_players,
             s.max_waitlist,
+            s.duration_minutes,
             b.is_waitlist,
             b.user_id,
             u.name
@@ -1231,7 +1323,7 @@ async fn list_active_slot_schedules(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
 ) -> Result<Vec<SlotSchedule>, sqlx::Error> {
     let rows = sqlx::query(
-        "SELECT id, weekday, time_local, venue, map_url, max_players, max_waitlist
+        "SELECT id, weekday, time_local, venue, map_url, max_players, max_waitlist, duration_minutes
          FROM slot_schedules
          WHERE is_active = 1",
     )
@@ -1248,6 +1340,7 @@ async fn list_active_slot_schedules(
                 map_url: row.try_get("map_url")?,
                 max_players: row.try_get("max_players")?,
                 max_waitlist: row.try_get("max_waitlist")?,
+                duration_minutes: row.try_get("duration_minutes")?,
             })
         })
         .collect()
@@ -1293,6 +1386,7 @@ fn slots_from_rows(rows: Vec<SqliteRow>) -> Result<Vec<Slot>, sqlx::Error> {
                     .map_err(|error| sqlx::Error::Decode(Box::new(error)))?,
                 max_waitlist: usize::try_from(row.try_get::<i64, _>("max_waitlist")?)
                     .map_err(|error| sqlx::Error::Decode(Box::new(error)))?,
+                duration_minutes: row.try_get("duration_minutes")?,
                 players: Vec::new(),
                 waitlist: Vec::new(),
             });
@@ -1424,6 +1518,40 @@ mod tests {
     use sqlx::Row;
 
     use super::{create_upcoming_slots, init_pool, seed_preview_roster};
+
+    #[test]
+    fn generation_warnings_survive_the_redirect_query() {
+        use super::{GenerationWarning, SkipReason};
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let venue_of = |id| (id == 4).then(|| "Court, Hall 2".to_owned());
+        for reason in [SkipReason::Duplicate, SkipReason::InvalidTime] {
+            let warning = GenerationWarning {
+                reason,
+                schedule_id: 4,
+                venue: "Court, Hall 2".into(),
+                date,
+            };
+            // Only typed values travel in the URL.
+            assert!(!warning.to_query().contains("Court"));
+            let decoded = GenerationWarning::from_query(&warning.to_query(), venue_of).unwrap();
+            assert_eq!(
+                decoded.message(crate::i18n::Locale::En),
+                warning.message(crate::i18n::Locale::En)
+            );
+        }
+        for value in [
+            "other,2026-12-10,4",
+            "duplicate,not-a-date,4",
+            "duplicate,2026-12-10,5",
+            "duplicate,2026-12-10,4,Injected text",
+            "duplicate,2026-12-10,Court",
+        ] {
+            assert!(
+                GenerationWarning::from_query(value, venue_of).is_none(),
+                "{value}"
+            );
+        }
+    }
 
     async fn promotion_fixture() -> sqlx::SqlitePool {
         let pool = init_pool("sqlite::memory:").await.unwrap();

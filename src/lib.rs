@@ -8,6 +8,7 @@ pub mod error;
 mod i18n;
 mod identity;
 pub mod models;
+mod origin;
 mod push;
 mod rate_limit;
 pub mod scheduling;
@@ -29,7 +30,7 @@ use axum::{
     Extension, Form, Router,
     body::Bytes,
     extract::{DefaultBodyLimit, Path, State},
-    http::{HeaderMap, HeaderName, HeaderValue, header},
+    http::{HeaderMap, HeaderName, HeaderValue, Uri, header},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
 };
@@ -124,6 +125,8 @@ struct GameEditForm {
     time: String,
     venue: String,
     map_url: Option<String>,
+    /// Missing in pages rendered before games had a length; keeps the current length.
+    duration_minutes: Option<i64>,
     revision: i64,
     bookings: Option<String>,
 }
@@ -154,8 +157,21 @@ struct UserSelectorTemplate {
 
 #[derive(Deserialize)]
 struct UserSelectionForm {
+    /// Sent by the name search after the member selects a suggestion.
     selected_user_id: Option<i64>,
+    /// The typed name. Only the form without JavaScript sends it.
+    member_name: Option<String>,
     new_user_name: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "cancel_confirm.html")]
+struct CancelConfirmTemplate {
+    lang: Language,
+    title: &'static str,
+    theme_awards: Vec<themes::Award>,
+    slot: Slot,
+    user_id: i64,
 }
 
 #[derive(Template)]
@@ -243,7 +259,10 @@ fn app_with_push_config(pool: SqlitePool, push_config: push::Config, brand: Bran
             "/slots/{slot_id}/signup",
             post(signup_slot).layer(DefaultBodyLimit::max(8192)),
         )
-        .route("/slots/{slot_id}/cancel", post(cancel_slot))
+        .route(
+            "/slots/{slot_id}/cancel",
+            get(cancel_page).post(cancel_slot),
+        )
         .route("/admin/slots/{slot_id}/add", post(admin_add_slot_user))
         .route(
             "/admin/slots/{slot_id}/edit",
@@ -339,6 +358,12 @@ async fn admin_edit_game(
     if venue.is_empty() || venue.chars().count() > 120 {
         return Err(AppError::BadRequest(Problem::BadVenue));
     }
+    if form
+        .duration_minutes
+        .is_some_and(|minutes| !models::DURATION_MINUTES.contains(&minutes))
+    {
+        return Err(AppError::BadRequest(Problem::BadDuration));
+    }
     let bookings = match form.bookings.as_deref() {
         None => None,
         Some("keep") => Some(BookingsChoice::Keep),
@@ -356,6 +381,7 @@ async fn admin_edit_game(
             datetime,
             venue: venue.into(),
             map_url: validate_map_url(form.map_url.as_deref())?,
+            duration_minutes: form.duration_minutes,
             bookings,
         },
     )
@@ -458,7 +484,7 @@ async fn signup_slot(
     current_user: BookingIdentity,
     (lang, headers): (Language, HeaderMap),
     body: Bytes,
-) -> Result<Html<String>, AppError> {
+) -> Result<Response, AppError> {
     let mut subscription = None;
     let mut setup_failed = false;
     for (key, value) in url::form_urlencoded::parse(&body) {
@@ -505,6 +531,9 @@ async fn signup_slot(
         }
     }
 
+    if current_user.is_plain_form() {
+        return Ok(card_redirect(slot_id));
+    }
     let slot = find_slot(&pool, slot_id)
         .await?
         .ok_or(AppError::BadRequest(Problem::SlotMissing))?;
@@ -533,7 +562,7 @@ async fn signup_slot(
             Vec::new()
         },
     };
-    Ok(Html(template.render()?))
+    Ok(Html(template.render()?).into_response())
 }
 
 async fn cancel_slot(
@@ -541,7 +570,7 @@ async fn cancel_slot(
     lang: Language,
     Path(slot_id): Path<i64>,
     current_user: BookingIdentity,
-) -> Result<Html<String>, AppError> {
+) -> Result<Response, AppError> {
     match cancel_booking_for_slot(&pool, slot_id, current_user.id()).await? {
         CancelOutcome::Cancelled => {}
         CancelOutcome::NotSignedUp => {
@@ -556,6 +585,9 @@ async fn cancel_slot(
         }
     }
 
+    if current_user.is_plain_form() {
+        return Ok(card_redirect(slot_id));
+    }
     let slot = find_slot(&pool, slot_id)
         .await?
         .ok_or(AppError::BadRequest(Problem::SlotMissing))?;
@@ -572,7 +604,7 @@ async fn cancel_slot(
             Vec::new()
         },
     };
-    Ok(Html(template.render()?))
+    Ok(Html(template.render()?).into_response())
 }
 
 async fn admin_remove_slot_user(
@@ -581,7 +613,7 @@ async fn admin_remove_slot_user(
     Path((slot_id, user_id)): Path<(i64, i64)>,
     current_user: AdminIdentity,
     Form(form): Form<RevisionForm>,
-) -> Result<Html<String>, AppError> {
+) -> Result<Response, AppError> {
     match cancel_booking_checked(
         &pool,
         current_user.admin_id(),
@@ -604,6 +636,9 @@ async fn admin_remove_slot_user(
         }
     }
 
+    if current_user.is_plain_form() {
+        return Ok(card_redirect(slot_id));
+    }
     let slot = find_slot(&pool, slot_id)
         .await?
         .ok_or(AppError::BadRequest(Problem::SlotMissing))?;
@@ -616,7 +651,7 @@ async fn admin_remove_slot_user(
         admin_mode: true,
         users: list_users(&pool).await?,
     };
-    Ok(Html(template.render()?))
+    Ok(Html(template.render()?).into_response())
 }
 
 async fn admin_promote_waitlist_user(
@@ -625,7 +660,7 @@ async fn admin_promote_waitlist_user(
     Path((slot_id, user_id)): Path<(i64, i64)>,
     current_user: AdminIdentity,
     Form(form): Form<RevisionForm>,
-) -> Result<Html<String>, AppError> {
+) -> Result<Response, AppError> {
     match promote_waitlist_checked(
         &pool,
         current_user.admin_id(),
@@ -648,6 +683,9 @@ async fn admin_promote_waitlist_user(
         PromoteOutcome::Stale => return Err(AppError::StaleSlot),
     }
 
+    if current_user.is_plain_form() {
+        return Ok(card_redirect(slot_id));
+    }
     let slot = find_slot(&pool, slot_id)
         .await?
         .ok_or(AppError::BadRequest(Problem::SlotMissing))?;
@@ -660,7 +698,7 @@ async fn admin_promote_waitlist_user(
         admin_mode: true,
         users: list_users(&pool).await?,
     };
-    Ok(Html(template.render()?))
+    Ok(Html(template.render()?).into_response())
 }
 
 async fn admin_add_slot_user(
@@ -669,7 +707,7 @@ async fn admin_add_slot_user(
     Path(slot_id): Path<i64>,
     current_user: AdminIdentity,
     Form(form): Form<AdminAddForm>,
-) -> Result<Html<String>, AppError> {
+) -> Result<Response, AppError> {
     admin_add_member(
         &pool,
         current_user.admin_id(),
@@ -679,6 +717,9 @@ async fn admin_add_slot_user(
         form.list,
     )
     .await?;
+    if current_user.is_plain_form() {
+        return Ok(card_redirect(slot_id));
+    }
     let feedback = lang.text.member_added;
     render_admin_card(&pool, slot_id, current_user.id(), lang, feedback).await
 }
@@ -689,7 +730,7 @@ async fn admin_move_slot_user(
     Path((slot_id, user_id)): Path<(i64, i64)>,
     current_user: AdminIdentity,
     Form(form): Form<AdminMoveForm>,
-) -> Result<Html<String>, AppError> {
+) -> Result<Response, AppError> {
     admin_move_waiter(
         &pool,
         current_user.admin_id(),
@@ -699,6 +740,9 @@ async fn admin_move_slot_user(
         form.direction,
     )
     .await?;
+    if current_user.is_plain_form() {
+        return Ok(card_redirect(slot_id));
+    }
     let feedback = lang.text.waitlist_updated;
     render_admin_card(&pool, slot_id, current_user.id(), lang, feedback).await
 }
@@ -709,7 +753,7 @@ async fn render_admin_card(
     user_id: i64,
     lang: Language,
     feedback: &str,
-) -> Result<Html<String>, AppError> {
+) -> Result<Response, AppError> {
     let slot = find_slot(pool, slot_id)
         .await?
         .ok_or(AppError::BadRequest(Problem::GameMissing))?;
@@ -724,7 +768,8 @@ async fn render_admin_card(
             feedback: feedback.into(),
         }
         .render()?,
-    ))
+    )
+    .into_response())
 }
 
 async fn users_fragment(
@@ -767,16 +812,27 @@ async fn render_user_selector(
 async fn select_user(
     State(pool): State<SqlitePool>,
     Extension(push_config): Extension<push::Config>,
+    uri: Uri,
     headers: HeaderMap,
     Form(form): Form<UserSelectionForm>,
 ) -> Result<Response, AppError> {
+    origin::check_form_post(&headers, &uri, push_config.origin.as_deref())?;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let member_name = form
+        .member_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
     let selected_user_id = if let Some(selected_user_id) = form.selected_user_id {
         sqlx::query_scalar::<_, i64>("SELECT id FROM users WHERE id = ?")
             .bind(selected_user_id)
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(AppError::BadRequest(Problem::SelectedMemberMissing))?
+    } else if let Some(member_name) = member_name {
+        exact_member(&mut tx, member_name)
+            .await?
+            .ok_or(AppError::BadRequest(Problem::ExactNameRequired))?
     } else if let Some(new_user_name) = form.new_user_name {
         let trimmed_name = new_user_name.trim();
         if trimmed_name.is_empty() || trimmed_name.chars().count() > 64 {
@@ -820,6 +876,70 @@ async fn select_user(
     Ok(response)
 }
 
+/// Sends a plain form post back to its game card.
+///
+/// The `303 See Other` keeps a reload from posting the form again.
+fn card_redirect(slot_id: i64) -> Response {
+    Redirect::to(&format!("/slots#slot-{slot_id}")).into_response()
+}
+
+/// Finds the member whose name matches `name` exactly, ignoring the case of A–Z.
+///
+/// SQLite `NOCASE` folds only ASCII letters. The duplicate check for new
+/// members uses the same rule.
+///
+/// Older data can have names that differ only in case. Then only the
+/// case-sensitive match counts, so a typed name never picks another member.
+async fn exact_member(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    name: &str,
+) -> Result<Option<i64>, sqlx::Error> {
+    let matches: Vec<(i64, String)> =
+        sqlx::query_as("SELECT id, name FROM users WHERE name = ? COLLATE NOCASE ORDER BY id")
+            .bind(name)
+            .fetch_all(&mut **tx)
+            .await?;
+    Ok(match matches.as_slice() {
+        [(id, _)] => Some(*id),
+        _ => matches
+            .iter()
+            .find(|(_, stored)| stored == name)
+            .map(|(id, _)| *id),
+    })
+}
+
+/// Asks a member without JavaScript to confirm a cancellation.
+///
+/// With JavaScript, the card posts the cancellation directly after a confirm
+/// dialog. Without it, the Cancel form opens this page instead.
+async fn cancel_page(
+    State(pool): State<SqlitePool>,
+    lang: Language,
+    Path(slot_id): Path<i64>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let Some(user) = current_user_from_headers(&pool, &headers).await? else {
+        return Ok(Redirect::to("/").into_response());
+    };
+    let slot = find_slot(&pool, slot_id)
+        .await?
+        .ok_or(AppError::BadRequest(Problem::SlotMissing))?;
+    if !slot.has_user(&user.id) || slot.has_started() {
+        return Ok(card_redirect(slot_id));
+    }
+    Ok(Html(
+        CancelConfirmTemplate {
+            title: lang.text.cancel_booking,
+            lang,
+            theme_awards: themes::awards(&pool, user.id).await?,
+            slot,
+            user_id: user.id,
+        }
+        .render()?,
+    )
+    .into_response())
+}
+
 fn identity_redirect(headers: &HeaderMap, destination: &str) -> Response {
     if headers
         .get("hx-request")
@@ -834,8 +954,10 @@ fn identity_redirect(headers: &HeaderMap, destination: &str) -> Response {
 async fn logout(
     State(pool): State<SqlitePool>,
     Extension(push_config): Extension<push::Config>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
+    origin::check_form_post(&headers, &uri, push_config.origin.as_deref())?;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     if let Some(token) = cookie_value(&headers, "admin_session") {
         sqlx::query("DELETE FROM admin_sessions WHERE token = ?")
@@ -890,10 +1012,14 @@ async fn admin_login_form(
 
 async fn admin_login(
     State(pool): State<SqlitePool>,
+    Extension(push_config): Extension<push::Config>,
     lang: Language,
+    uri: Uri,
     headers: HeaderMap,
     Form(form): Form<AdminLoginForm>,
 ) -> Result<Response, AppError> {
+    // Without this check, a same-site page could post wrong passwords and lock out an admin.
+    origin::check_form_post(&headers, &uri, push_config.origin.as_deref())?;
     let user = current_user_from_headers(&pool, &headers)
         .await?
         .ok_or(AppError::IdentityChanged)?;
@@ -977,8 +1103,11 @@ async fn revoke_admin_session(pool: &SqlitePool, headers: &HeaderMap) -> Result<
 
 async fn admin_logout(
     State(pool): State<SqlitePool>,
+    Extension(push_config): Extension<push::Config>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
+    origin::check_form_post(&headers, &uri, push_config.origin.as_deref())?;
     revoke_admin_session(&pool, &headers).await?;
     let mut response = identity_redirect(&headers, "/slots");
     response

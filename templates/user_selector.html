@@ -7,7 +7,7 @@
         <input id="selected-user-id" name="selected_user_id" type="hidden" disabled data-search-value>
         <label for="existing-user">{{ lang.text.your_name }}</label>
         <div class="name-search">
-            <input id="existing-user" data-search-input type="text" role="combobox" aria-autocomplete="list" aria-controls="member-matches" aria-expanded="false"
+            <input id="existing-user" name="member_name" data-search-input type="text" role="combobox" aria-autocomplete="list" aria-controls="member-matches" aria-expanded="false"
                 autocomplete="off" autocapitalize="words" spellcheck="false" maxlength="64" required placeholder="{{ lang.text.type_name }}" aria-describedby="identity-help search-status">
             <ul id="member-matches" data-search-list class="member-matches" role="listbox" aria-label="{{ lang.text.matching_members }}" hidden>
                 {% for user in users %}<li id="member-option-{{ user.id }}" role="option" tabindex="-1" aria-selected="false" data-user-id="{{ user.id }}" data-name="{{ user.name }}" hidden>{{ user.name }}</li>{% endfor %}
@@ -37,15 +37,15 @@
         <form action="/users/logout" method="post"><button type="submit" class="btn btn-secondary">{{ lang.text.logout }}</button></form>
     </div>
     <div class="identity-summary">
-        <p class="member-greeting">{{ lang.text.next_up }}, <strong class="identity-name">{{ current_user_label }}</strong></p>
-        <button type="button" class="btn btn-secondary" id="refresh-slots">
+        <p class="member-greeting">{{ lang.text.next_up }}, <strong class="identity-name" title="{{ current_user_label }}">{{ current_user_label }}</strong></p>
+        <button type="button" class="btn btn-secondary btn-icon requires-js" id="refresh-slots" title="{{ lang.text.refresh_slots }}">
             <svg class="refresh-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
                 <path d="M3 3v5h5"/>
                 <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
                 <path d="M16 16h5v5"/>
             </svg>
-            <span>{{ lang.text.refresh_slots }}</span>
+            <span class="sr-only">{{ lang.text.refresh_slots }}</span>
         </button>
     </div>
 </header>

@@ -107,7 +107,7 @@ test.describe('game start boundary and RFC3339 offset', () => {
     await expect(member.page.getByRole('button', { name: 'Refresh slots' })).toBeEnabled();
     member.page.once('dialog', dialog => dialog.accept());
     await member.card.getByRole('button', { name: 'Cancel booking' }).click();
-    await expect(member.card.getByTestId('booking-status')).toHaveText('Not booked');
+    await expect(member.card.getByTestId('booking-status')).toHaveText(/^\d+ spots? left$/);
     await expect(member.card.getByRole('button', { name: 'Sign Up', exact: true })).toBeEnabled();
 
     await app.restart('2030-01-08T19:00:00+01:00');

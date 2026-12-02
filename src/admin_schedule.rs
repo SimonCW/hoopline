@@ -2,23 +2,27 @@
 
 use askama::Template;
 use axum::{
-    Extension, Form,
+    Form,
     extract::{Path, State},
-    http::{HeaderMap, header},
-    response::{Html, Response},
+    http::{HeaderMap, Uri},
+    response::{Html, IntoResponse, Redirect, Response},
 };
 use chrono::{NaiveTime, Timelike};
 use serde::Deserialize;
 use sqlx::{Row, SqlitePool};
 
 use crate::{
+    db::GenerationWarning,
     error::{AppError, Problem},
-    i18n::Language,
+    i18n::{Language, Locale},
     identity::{AdminIdentity, current_user_from_headers},
     identity_redirect,
     models::UserIdentity,
-    push, scheduling, themes,
+    scheduling, themes,
 };
+
+/// The game length for a new schedule when the form does not send one.
+const DEFAULT_DURATION_MINUTES: i64 = 120;
 
 struct Schedule {
     id: i64,
@@ -28,6 +32,7 @@ struct Schedule {
     map_url: String,
     max_players: i64,
     max_waitlist: i64,
+    duration_minutes: i64,
     is_active: bool,
     revision: i64,
 }
@@ -54,14 +59,10 @@ pub(crate) struct ScheduleForm {
     map_url: Option<String>,
     max_players: i64,
     max_waitlist: i64,
+    /// Game length in minutes. Missing in pages rendered before games had a length.
+    duration_minutes: Option<i64>,
     is_active: Option<String>,
     revision: Option<i64>,
-}
-
-/// The displayed member ID. A string, so a missing or invalid value is a 409, not a 422.
-#[derive(Deserialize)]
-pub(crate) struct GenerateForm {
-    user_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -80,92 +81,80 @@ async fn admin_user(pool: &SqlitePool, headers: &HeaderMap) -> Result<UserIdenti
 pub(crate) async fn page(
     State(pool): State<SqlitePool>,
     lang: Language,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Html<String>, AppError> {
     let user = admin_user(&pool, &headers).await?;
-    render(&pool, lang, &user, String::new()).await
+    render(&pool, lang, &user, uri.query()).await
 }
 
-/// Accepts only a request that the browser marks as same-origin.
+/// Creates released games now and redirects to the schedule page with the report.
 ///
-/// `SameSite=Lax` cookies do not stop other apps on the same site, and
-/// `*.hostim.app` is not a public suffix. Browsers send `Sec-Fetch-Site`.
-/// Without it, the `Origin` header must match the request host or the
-/// configured `APP_ORIGIN`. A request with neither header is rejected.
-fn check_same_origin(headers: &HeaderMap, config: &push::Config) -> Result<(), AppError> {
-    let rejected = AppError::Forbidden(Problem::BadOrigin);
-    if let Some(site) = headers.get("sec-fetch-site") {
-        return if site == "same-origin" {
-            Ok(())
-        } else {
-            Err(rejected)
-        };
-    }
-    let mut origins = headers.get_all(header::ORIGIN).iter();
-    let (Some(origin), None) = (origins.next(), origins.next()) else {
-        return Err(rejected);
-    };
-    let origin = origin
-        .to_str()
-        .map_err(|_| AppError::Forbidden(Problem::BadOrigin))?;
-    if config.origin.as_deref() == Some(origin) {
-        return Ok(());
-    }
-    let authority = url::Url::parse(origin).ok().and_then(|url| {
-        let host = url.host_str()?.to_owned();
-        Some(match url.port() {
-            Some(port) => format!("{host}:{port}"),
-            None => host,
-        })
-    });
-    let host = headers
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok());
-    match (authority, host) {
-        (Some(authority), Some(host)) if authority.eq_ignore_ascii_case(host) => Ok(()),
-        _ => Err(rejected),
-    }
-}
-
-/// Creates released games now and shows the schedule page with the report.
-///
-/// This is a normal form post, so it cannot send the `X-Hoopline-User`
-/// header. The form sends the displayed member ID as `user_id` instead. A
-/// missing or different ID returns the same conflict as a stale HTMX request.
-/// That ID is a stale-page check, not a CSRF token; see `check_same_origin`.
+/// This is a normal form post. The form action sends the displayed member ID
+/// as `?as=<id>`, which [`AdminIdentity`] checks together with the same-origin
+/// rule (see [`crate::origin`]). The `303` redirect keeps a reload from posting
+/// again; the report travels in the query string.
 pub(crate) async fn generate(
     State(pool): State<SqlitePool>,
-    Extension(push_config): Extension<push::Config>,
-    lang: Language,
-    headers: HeaderMap,
-    Form(form): Form<GenerateForm>,
-) -> Result<Html<String>, AppError> {
-    check_same_origin(&headers, &push_config)?;
-    let user = admin_user(&pool, &headers).await?;
-    let displayed = form.user_id.and_then(|value| value.parse::<i64>().ok());
-    if displayed != Some(user.id) {
-        return Err(AppError::IdentityChanged);
-    }
+    _admin: AdminIdentity,
+) -> Result<Response, AppError> {
     let report = crate::db::create_upcoming_slots_report(&pool, crate::clock::now()).await?;
-    let feedback = std::iter::once(lang.locale.games_created(report.created))
-        .chain(
-            report
-                .warnings
-                .iter()
-                .map(|warning| warning.message(lang.locale)),
-        )
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair("created", &report.created.to_string());
+    for warning in report.warnings.iter().take(MAX_REPORTED_SKIPS) {
+        query.append_pair("skipped", &warning.to_query());
+    }
+    Ok(Redirect::to(&format!(
+        "/admin/schedule?{}#generation-result",
+        query.finish()
+    ))
+    .into_response())
+}
+
+/// The most skipped games that the report lists.
+const MAX_REPORTED_SKIPS: usize = 20;
+
+/// Builds the localized report from the query that [`generate`] sends.
+///
+/// The query is untrusted. Only a count, known reasons, dates and existing
+/// schedule IDs are used; venue names come from `schedules`.
+fn generation_feedback(locale: Locale, query: Option<&str>, schedules: &[Schedule]) -> String {
+    let Some(query) = query else {
+        return String::new();
+    };
+    let venue_of = |id| {
+        schedules
+            .iter()
+            .find(|schedule| schedule.id == id)
+            .map(|schedule| schedule.venue.clone())
+    };
+    let mut created = None;
+    let mut warnings = Vec::new();
+    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        match key.as_ref() {
+            "created" => created = value.parse::<u16>().ok(),
+            "skipped" if warnings.len() < MAX_REPORTED_SKIPS => {
+                warnings.extend(GenerationWarning::from_query(&value, venue_of));
+            }
+            _ => {}
+        }
+    }
+    let Some(created) = created else {
+        return String::new();
+    };
+    std::iter::once(locale.games_created(i64::from(created)))
+        .chain(warnings.iter().map(|warning| warning.message(locale)))
         .collect::<Vec<_>>()
-        .join(" ");
-    render(&pool, lang, &user, feedback).await
+        .join(" ")
 }
 
 async fn render(
     pool: &SqlitePool,
     lang: Language,
     user: &UserIdentity,
-    generation_feedback: String,
+    report_query: Option<&str>,
 ) -> Result<Html<String>, AppError> {
-    let rows = sqlx::query("SELECT id, weekday, time_local, venue, map_url, max_players, max_waitlist, is_active, revision FROM slot_schedules ORDER BY weekday, time_local, id")
+    let rows = sqlx::query("SELECT id, weekday, time_local, venue, map_url, max_players, max_waitlist, duration_minutes, is_active, revision FROM slot_schedules ORDER BY weekday, time_local, id")
         .fetch_all(pool).await?;
     let schedules = rows
         .into_iter()
@@ -178,6 +167,7 @@ async fn render(
                 map_url: row.try_get("map_url")?,
                 max_players: row.try_get("max_players")?,
                 max_waitlist: row.try_get("max_waitlist")?,
+                duration_minutes: row.try_get("duration_minutes")?,
                 is_active: row.try_get::<i64, _>("is_active")? != 0,
                 revision: row.try_get("revision")?,
             })
@@ -193,6 +183,7 @@ async fn render(
     let (next, monday) = scheduling::next_release(crate::clock::now(), time)
         .map_err(|_| AppError::BadRequest(Problem::InvalidReleaseTime))?;
     let next_release = lang.locale.release_summary(next, monday);
+    let generation_feedback = generation_feedback(lang.locale, report_query, &schedules);
     Ok(Html(
         SchedulePage {
             title: lang.text.recurring_schedule,
@@ -213,6 +204,9 @@ fn validate(form: &ScheduleForm) -> Result<(), AppError> {
     if !(1..=7).contains(&form.weekday)
         || !(1..=100).contains(&form.max_players)
         || !(0..=100).contains(&form.max_waitlist)
+        || form
+            .duration_minutes
+            .is_some_and(|minutes| !crate::models::DURATION_MINUTES.contains(&minutes))
         || form.venue.trim().is_empty()
         || form.venue.trim().chars().count() > 120
         || NaiveTime::parse_from_str(&form.time_local, "%H:%M").is_err()
@@ -230,8 +224,9 @@ pub(crate) async fn create(
 ) -> Result<Response, AppError> {
     validate(&form)?;
     let map_url = crate::validate_map_url(form.map_url.as_deref())?.unwrap_or_default();
-    sqlx::query("INSERT INTO slot_schedules (weekday, time_local, venue, map_url, max_players, max_waitlist, is_active) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    sqlx::query("INSERT INTO slot_schedules (weekday, time_local, venue, map_url, max_players, max_waitlist, duration_minutes, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
         .bind(form.weekday).bind(&form.time_local).bind(form.venue.trim()).bind(map_url).bind(form.max_players).bind(form.max_waitlist)
+        .bind(form.duration_minutes.unwrap_or(DEFAULT_DURATION_MINUTES))
         .bind(i64::from(form.is_active.is_some())).execute(&pool).await?;
     Ok(identity_redirect(&headers, "/admin/schedule"))
 }
@@ -246,8 +241,9 @@ pub(crate) async fn update(
     validate(&form)?;
     let map_url = crate::validate_map_url(form.map_url.as_deref())?;
     let revision = form.revision.ok_or(AppError::StaleSlot)?;
-    let result = sqlx::query("UPDATE slot_schedules SET weekday=?, time_local=?, venue=?, map_url=COALESCE(?, map_url), max_players=?, max_waitlist=?, is_active=?, revision=revision+1 WHERE id=? AND revision=?")
+    let result = sqlx::query("UPDATE slot_schedules SET weekday=?, time_local=?, venue=?, map_url=COALESCE(?, map_url), max_players=?, max_waitlist=?, duration_minutes=COALESCE(?, duration_minutes), is_active=?, revision=revision+1 WHERE id=? AND revision=?")
         .bind(form.weekday).bind(&form.time_local).bind(form.venue.trim()).bind(map_url).bind(form.max_players).bind(form.max_waitlist)
+        .bind(form.duration_minutes)
         .bind(i64::from(form.is_active.is_some())).bind(id).bind(revision).execute(&pool).await?;
     if result.rows_affected() != 1 {
         return Err(AppError::StaleSlot);

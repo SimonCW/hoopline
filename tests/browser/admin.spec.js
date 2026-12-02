@@ -115,11 +115,18 @@ test('admin can edit a game and the recurring release setting', async ({ page, c
   const original = await venue.inputValue();
   await venue.fill(`${original} test`);
   await page.getByLabel('Maps link (optional)').fill('https://example.com/game-map');
+  const start = await page.getByLabel('Time', { exact: true }).inputValue();
+  await expect(page.getByLabel('Length in minutes')).toHaveValue('120');
+  await page.getByLabel('Length in minutes').fill('105');
+  const [hours, minutes] = start.split(':').map(Number);
+  const endMinutes = (hours * 60 + minutes + 105) % (24 * 60);
+  const end = `${String(Math.floor(endMinutes / 60)).padStart(2, '0')}:${String(endMinutes % 60).padStart(2, '0')}`;
   const keep = page.getByLabel('Keep all bookings');
   if (await keep.count()) await keep.check();
   await page.getByRole('button', { name: 'Save game' }).click();
   await expect(page).toHaveURL(/\/slots$/);
   await expect(page.getByText('Changed game').first()).toBeVisible();
+  await expect(page.getByRole('heading', { level: 3, name: `${start}–${end}` })).toHaveCount(1);
   const map = page.getByRole('link', { name: `${original} test (opens map in a new tab)` });
   await expect(map).toHaveAttribute('href', 'https://example.com/game-map');
   await expect(map).toHaveAttribute('target', '_blank');
@@ -153,10 +160,16 @@ test('admin generates open games from the schedule page', async ({ page, context
   await page.getByRole('link', { name: 'Edit recurring schedule' }).click();
   await expect(page.getByRole('heading', { name: 'Recurring schedule' })).toBeVisible();
   await Promise.all([
-    page.waitForURL(/\/admin\/slots\/generate#generation-result$/),
+    page.waitForURL(/\/admin\/schedule\?created=\d+#generation-result$/),
     page.getByRole('button', { name: 'Generate open games' }).click(),
   ]);
   await expect(page.getByRole('status').filter({ hasText: /^Created \d+ games?\./ })).toBeVisible();
+  // The post answered with a redirect, so a reload does not post again.
+  const posts = [];
+  page.on('request', request => { if (request.method() === 'POST') posts.push(request.url()); });
+  await page.reload();
+  await expect(page.getByRole('status').filter({ hasText: /^Created \d+ games?\./ })).toBeVisible();
+  expect(posts).toEqual([]);
   await expect(page.getByRole('heading', { name: 'Recurring schedule' })).toBeVisible();
   const results = await new AxeBuilder({ page }).analyze();
   expect(results.violations).toEqual([]);
@@ -182,6 +195,27 @@ test('password controls admin access and leave keeps the member', async ({ page,
   await expect(page.locator('.identity-name')).not.toContainText('| Admin');
   await page.goto('/admin/schedule');
   await expect(page.getByText('admin access required')).toBeVisible();
+});
+
+test('members find Admin UI in the footer and admins see Leave Admin at the top', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await context.addCookies([{ name: 'user_id', value: '1', url: baseURL }]);
+  await page.goto('/slots');
+  const adminLink = page.getByRole('link', { name: 'Admin UI' });
+  await expect(adminLink).toHaveCount(1);
+  await expect(page.locator('footer').getByRole('link', { name: 'Admin UI' })).toHaveCount(1);
+  await expect(page.locator('#slots-content').getByRole('link', { name: 'Admin UI' })).toHaveCount(0);
+  const firstCard = await page.getByTestId('slot-card').first().boundingBox();
+  expect(firstCard.y).toBeLessThan(150);
+  await enterAdmin(page);
+  await expect(page.getByRole('link', { name: 'Admin UI' })).toHaveCount(0);
+  const bar = page.locator('.admin-bar');
+  await expect(bar).toContainText('Admin mode');
+  const leave = bar.getByRole('button', { name: 'Leave Admin' });
+  await expect(leave).toBeInViewport();
+  const box = await leave.boundingBox();
+  expect(box.y + box.height).toBeLessThanOrEqual(844);
+  expect(box.height).toBeGreaterThanOrEqual(44);
 });
 
 test('a stale password form cannot change the newly selected member', async ({ page, context, baseURL }) => {
