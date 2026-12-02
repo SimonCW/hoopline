@@ -41,7 +41,7 @@ test('a member signs in by exact name, books, and cancels through the confirmati
   await card.getByRole('button', { name: 'Cancel booking' }).click();
   // A GET form without fields adds an empty query.
   await expect(page).toHaveURL(/\/slots\/1\/cancel\??$/);
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Cancel your booking for Today · 20:00–22:00 at Luisen?');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Cancel your booking for Mon, 7 Jan · 20:00–22:00 at Luisen?');
   await page.getByRole('link', { name: 'Keep booking' }).click();
   await expect(page).toHaveURL(/\/slots#slot-1$/);
   await expect(card.getByTestId('booking-status')).toHaveText('Confirmed 🏀');

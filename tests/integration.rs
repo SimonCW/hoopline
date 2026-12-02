@@ -1217,10 +1217,10 @@ async fn schedule_length_carries_to_generated_games_and_shows_the_end_time() {
         .unwrap();
     let body = response_body_string(page).await;
     let card = &body[body.find(&format!("id=\"slot-{id}\"")).unwrap()..];
-    assert!(card.contains("Thu, 08 Jan 2099 · 20:00–21:45"), "{card}");
+    assert!(card.contains("Thu, 8 Jan 2099 · 20:00–21:45"), "{card}");
     // Existing games keep the default length of two hours.
     let fixture = &body[body.find("id=\"slot-1\"").unwrap()..];
-    assert!(fixture.contains("Mon, 05 Jan 2099 · 20:00–22:00"));
+    assert!(fixture.contains("Mon, 5 Jan 2099 · 20:00–22:00"));
 }
 
 #[tokio::test]

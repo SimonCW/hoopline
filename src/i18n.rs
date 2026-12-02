@@ -112,13 +112,37 @@ impl Locale {
         end: Option<DateTime<chrono_tz::Tz>>,
         now: DateTime<Utc>,
     ) -> String {
+        self.format_game_time(time, end, now, true)
+    }
+
+    /// Formats a Berlin time as a short date, never as "Today" or "Tomorrow".
+    ///
+    /// Use it inside a sentence. The year rule is the same as in [`Self::relative_time`].
+    pub(crate) fn absolute_time(
+        self,
+        time: DateTime<chrono_tz::Tz>,
+        end: Option<DateTime<chrono_tz::Tz>>,
+        now: DateTime<Utc>,
+    ) -> String {
+        self.format_game_time(time, end, now, false)
+    }
+
+    fn format_game_time(
+        self,
+        time: DateTime<chrono_tz::Tz>,
+        end: Option<DateTime<chrono_tz::Tz>>,
+        now: DateTime<Utc>,
+        relative: bool,
+    ) -> String {
         let today = now.with_timezone(&chrono_tz::Europe::Berlin).date_naive();
         let date = time.date_naive();
         let clock = match end {
             Some(end) => format!("{}–{}", time.format("%H:%M"), end.format("%H:%M")),
             None => time.format("%H:%M").to_string(),
         };
-        let day = if date == today {
+        let day = if !relative {
+            None
+        } else if date == today {
             Some(self.pick("Today", "Heute"))
         } else if today.succ_opt() == Some(date) {
             Some(self.pick("Tomorrow", "Morgen"))
@@ -129,8 +153,10 @@ impl Locale {
         match (self, day) {
             (Self::En, Some(day)) => format!("{day} · {clock}"),
             (Self::De, Some(day)) => format!("{day} · {clock} Uhr"),
-            (Self::En, None) if same_year => format!("{} · {clock}", time.format("%a, %d %b")),
-            (Self::En, None) => format!("{} · {clock}", time.format("%a, %d %b %Y")),
+            // English days have no leading zero, for example "Mon, 7 Dec".
+            (Self::En, None) if same_year => format!("{} · {clock}", time.format("%a, %-d %b")),
+            (Self::En, None) => format!("{} · {clock}", time.format("%a, %-d %b %Y")),
+            // German numeric dates keep two digits, for example "Mo., 07.12.".
             (Self::De, None) => {
                 let date = if same_year {
                     time.format("%d.%m.")
@@ -221,7 +247,11 @@ impl Locale {
 
     /// The question on the cancel confirmation page for members without JavaScript.
     pub(crate) fn cancel_question(self, slot: &Slot) -> String {
-        let game = self.game_time(slot);
+        // Inside a sentence, "Today" would need a lower-case letter. Use the date.
+        let game = slot.local_start().map_or_else(
+            || slot.datetime.clone(),
+            |time| self.absolute_time(time, slot.local_end(), crate::clock::now()),
+        );
         let venue = &slot.venue;
         match self {
             Self::En => format!("Cancel your booking for {game} at {venue}?"),
@@ -733,7 +763,7 @@ mod tests {
             ),
             (
                 berlin(2027, 1, 4, 20),
-                "Mon, 04 Jan 2027 · 20:00",
+                "Mon, 4 Jan 2027 · 20:00",
                 "Mo., 04.01.2027 · 20:00 Uhr",
             ),
         ];
@@ -764,6 +794,47 @@ mod tests {
         assert_eq!(
             Locale::En.relative_time(berlin(2027, 1, 1, 20), None, new_year),
             "Tomorrow · 20:00"
+        );
+        // Inside a sentence, the date replaces "Today".
+        assert_eq!(
+            Locale::En.absolute_time(berlin(2026, 12, 9, 20), None, now),
+            "Wed, 9 Dec · 20:00"
+        );
+        assert_eq!(
+            Locale::De.absolute_time(berlin(2026, 12, 9, 20), None, now),
+            "Mi., 09.12. · 20:00 Uhr"
+        );
+    }
+
+    #[test]
+    fn today_follows_berlin_dates_across_daylight_saving_changes() {
+        use chrono::TimeZone;
+        let berlin = |y, m, d, h| {
+            chrono_tz::Europe::Berlin
+                .with_ymd_and_hms(y, m, d, h, 0, 0)
+                .single()
+                .unwrap()
+        };
+        // 00:30 Berlin time (CET) on 28 March 2027; clocks go forward at 02:00.
+        let spring = chrono::Utc
+            .with_ymd_and_hms(2027, 3, 27, 23, 30, 0)
+            .unwrap();
+        assert_eq!(
+            Locale::En.relative_time(berlin(2027, 3, 28, 20), None, spring),
+            "Today · 20:00"
+        );
+        assert_eq!(
+            Locale::De.relative_time(berlin(2027, 3, 29, 20), None, spring),
+            "Morgen · 20:00 Uhr"
+        );
+        // 00:30 Berlin time (CEST) on 31 October 2027; clocks go back at 03:00.
+        let autumn = chrono::Utc
+            .with_ymd_and_hms(2027, 10, 30, 22, 30, 0)
+            .unwrap();
+        let start = berlin(2027, 10, 31, 20);
+        assert_eq!(
+            Locale::En.relative_time(start, Some(start + chrono::TimeDelta::minutes(105)), autumn),
+            "Today · 20:00–21:45"
         );
     }
 
