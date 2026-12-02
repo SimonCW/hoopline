@@ -7,8 +7,8 @@ use sqlx::{Row, SqlitePool};
 
 use crate::{
     activity::{
-        ActivityKind, BookingActivity, ExtraDetails, GameEditDetails, RemovalReason,
-        record_booking_at, record_game_edit,
+        ActivityKind, BookingActivity, BookingsChoice, ExtraDetails, GameEditDetails,
+        RemovalReason, record_booking_at, record_game_edit,
     },
     error::{AppError, Problem},
     i18n::Locale,
@@ -35,8 +35,12 @@ pub(crate) enum Actor {
     /// A member changes their own booking. The start-time check applies.
     Member(i64),
     /// An admin changes a roster. Admins can edit games that have started.
-    Admin(i64),
+    Admin(AdminId),
 }
+
+/// The member ID of an admin with a valid admin session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct AdminId(pub(crate) i64);
 
 async fn checked_admin_slot(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
@@ -56,7 +60,7 @@ async fn checked_admin_slot(
 
 pub(crate) async fn admin_add_member(
     pool: &SqlitePool,
-    admin_user_id: i64,
+    admin: AdminId,
     slot_id: i64,
     user_id: i64,
     revision: i64,
@@ -108,7 +112,7 @@ pub(crate) async fn admin_add_member(
     .await?;
     record_booking_at(
         &mut tx,
-        BookingActivity::new(ActivityKind::AdminAdded, admin_user_id, user_id, slot_id),
+        BookingActivity::new(ActivityKind::AdminAdded, admin.0, user_id, slot_id),
         now,
     )
     .await?;
@@ -119,7 +123,7 @@ pub(crate) async fn admin_add_member(
 
 pub(crate) async fn admin_move_waiter(
     pool: &SqlitePool,
-    admin_user_id: i64,
+    admin: AdminId,
     slot_id: i64,
     user_id: i64,
     revision: i64,
@@ -167,7 +171,7 @@ pub(crate) async fn admin_move_waiter(
                 to_position: Some(other),
                 ..ExtraDetails::default()
             },
-            ..BookingActivity::new(ActivityKind::AdminMoved, admin_user_id, user_id, slot_id)
+            ..BookingActivity::new(ActivityKind::AdminMoved, admin.0, user_id, slot_id)
         },
         crate::clock::now(),
     )
@@ -176,8 +180,6 @@ pub(crate) async fn admin_move_waiter(
     tx.commit().await?;
     Ok(())
 }
-
-pub(crate) use crate::activity::BookingsChoice;
 
 pub(crate) struct GameEdit {
     pub slot_id: i64,
@@ -191,7 +193,7 @@ pub(crate) struct GameEdit {
 
 pub(crate) async fn edit_game(
     pool: &SqlitePool,
-    admin_user_id: i64,
+    admin: AdminId,
     edit: &GameEdit,
 ) -> Result<(), AppError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -230,7 +232,7 @@ pub(crate) async fn edit_game(
                 .bind(edit.slot_id)
                 .execute(&mut *tx)
                 .await?;
-            record_game_edit(&mut tx, admin_user_id, edit.slot_id, old, &details, now).await?;
+            record_game_edit(&mut tx, admin.0, edit.slot_id, old, &details, now).await?;
             tx.commit().await?;
         }
         return Ok(());
@@ -259,20 +261,12 @@ pub(crate) async fn edit_game(
     }
     details.bookings = edit.bookings;
     if edit.bookings == Some(BookingsChoice::Clear) {
-        clear_bookings_for_edit(&mut tx, admin_user_id, edit.slot_id, now).await?;
+        clear_bookings_for_edit(&mut tx, admin, edit.slot_id, now).await?;
     }
     sqlx::query("UPDATE slots SET datetime = ?, venue = ?, map_url = ?, is_override = 1, revision = revision + 1 WHERE id = ?")
         .bind(edit.datetime.to_rfc3339_opts(SecondsFormat::Secs, true))
         .bind(&edit.venue).bind(map_url).bind(edit.slot_id).execute(&mut *tx).await?;
-    record_game_edit(
-        &mut tx,
-        admin_user_id,
-        edit.slot_id,
-        edit.datetime,
-        &details,
-        now,
-    )
-    .await?;
+    record_game_edit(&mut tx, admin.0, edit.slot_id, edit.datetime, &details, now).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -280,7 +274,7 @@ pub(crate) async fn edit_game(
 /// Removes every booking of a moved game and logs one `admin.removed` row per member.
 async fn clear_bookings_for_edit(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    admin_user_id: i64,
+    admin: AdminId,
     slot_id: i64,
     now: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
@@ -299,7 +293,7 @@ async fn clear_bookings_for_edit(
                     reason: Some(RemovalReason::GameEditClear),
                     ..ExtraDetails::default()
                 },
-                ..BookingActivity::new(ActivityKind::AdminRemoved, admin_user_id, member, slot_id)
+                ..BookingActivity::new(ActivityKind::AdminRemoved, admin.0, member, slot_id)
             },
             now,
         )
@@ -909,7 +903,7 @@ pub async fn cancel_booking_for_slot(
 /// Removes a member's booking as an admin, also from a game that has started.
 pub(crate) async fn cancel_booking_checked(
     pool: &SqlitePool,
-    admin_user_id: i64,
+    admin: AdminId,
     slot_id: i64,
     user_id: i64,
     revision: Option<i64>,
@@ -919,7 +913,7 @@ pub(crate) async fn cancel_booking_checked(
         slot_id,
         user_id,
         revision,
-        Actor::Admin(admin_user_id),
+        Actor::Admin(admin),
         crate::clock::now,
     )
     .await
@@ -961,9 +955,9 @@ async fn cancel_booking(
         Actor::Member(member_id) => {
             BookingActivity::new(ActivityKind::Cancelled, member_id, user_id, slot_id)
         }
-        Actor::Admin(admin_id) => {
+        Actor::Admin(admin) => {
             crate::themes::settle_before_roster_edit(&mut tx, slot_id, now).await?;
-            BookingActivity::new(ActivityKind::AdminRemoved, admin_id, user_id, slot_id)
+            BookingActivity::new(ActivityKind::AdminRemoved, admin.0, user_id, slot_id)
         }
     };
     let cancellation_id = record_booking_at(&mut tx, activity, now).await?;
@@ -1012,7 +1006,7 @@ async fn promote_first_waiter(
     if let Some(waitlist_top) = waitlist_top {
         let (kind, actor_user_id) = match actor {
             Actor::Member(member_id) => (ActivityKind::Promoted, member_id),
-            Actor::Admin(admin_id) => (ActivityKind::AdminAutoPromoted, admin_id),
+            Actor::Admin(admin) => (ActivityKind::AdminAutoPromoted, admin.0),
         };
         record_booking_at(
             tx,
@@ -1101,12 +1095,12 @@ pub async fn promote_waitlist_user(
     slot_id: i64,
     user_id: i64,
 ) -> Result<PromoteOutcome, sqlx::Error> {
-    promote_waitlist_checked(pool, admin_user_id, slot_id, user_id, None).await
+    promote_waitlist_checked(pool, AdminId(admin_user_id), slot_id, user_id, None).await
 }
 
 pub(crate) async fn promote_waitlist_checked(
     pool: &SqlitePool,
-    admin_user_id: i64,
+    admin: AdminId,
     slot_id: i64,
     user_id: i64,
     revision: Option<i64>,
@@ -1161,7 +1155,7 @@ pub(crate) async fn promote_waitlist_checked(
     crate::themes::settle_before_roster_edit(&mut tx, slot_id, now).await?;
     record_booking_at(
         &mut tx,
-        BookingActivity::new(ActivityKind::AdminPromoted, admin_user_id, user_id, slot_id),
+        BookingActivity::new(ActivityKind::AdminPromoted, admin.0, user_id, slot_id),
         now,
     )
     .await?;
@@ -1504,7 +1498,7 @@ mod tests {
         let start = Utc.with_ymd_and_hms(2099, 7, 1, 18, 0, 0).unwrap();
         let action = Utc.with_ymd_and_hms(2099, 7, 1, 10, 0, 0).unwrap();
         for (actor, keeps_credit) in [
-            (super::Actor::Admin(4), true),
+            (super::Actor::Admin(super::AdminId(4)), true),
             (super::Actor::Member(4), false),
         ] {
             let pool = init_pool("sqlite::memory:").await.unwrap();
@@ -1571,7 +1565,7 @@ mod tests {
     #[tokio::test]
     async fn admin_removal_enqueues_a_promotion_job() {
         let pool = promotion_fixture().await;
-        super::cancel_booking_checked(&pool, 3, 1, 1, None)
+        super::cancel_booking_checked(&pool, super::AdminId(3), 1, 1, None)
             .await
             .unwrap();
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM push_jobs")
@@ -1588,7 +1582,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        super::promote_waitlist_checked(&pool, 3, 1, 2, None)
+        super::promote_waitlist_checked(&pool, super::AdminId(3), 1, 2, None)
             .await
             .unwrap();
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM push_jobs")

@@ -420,6 +420,7 @@ async fn documented_query_counts_only_game_day_player_cancellations_within_two_h
 }
 
 const ADMIN: i64 = 4;
+const ADMIN_ID: db::AdminId = db::AdminId(ADMIN);
 
 /// Returns `(id, kind, actor, actor_name, subject, subject_name, details)` of booking rows in log order.
 async fn logged(pool: &SqlitePool) -> Vec<(i64, String, i64, String, i64, String, BookingDetails)> {
@@ -455,7 +456,7 @@ async fn member_kinds(pool: &SqlitePool) -> i64 {
 #[tokio::test]
 async fn admin_add_records_the_admin_and_the_added_member() {
     let pool = fixture().await;
-    db::admin_add_member(&pool, ADMIN, 1, 1, 0, db::RosterList::Players)
+    db::admin_add_member(&pool, ADMIN_ID, 1, 1, 0, db::RosterList::Players)
         .await
         .unwrap();
     let rows = logged(&pool).await;
@@ -483,14 +484,14 @@ async fn admin_removal_records_removal_and_linked_automatic_promotion() {
     db::signup_for_slot(&pool, 1, 1).await.unwrap();
     db::signup_for_slot(&pool, 1, 2).await.unwrap();
     assert_eq!(
-        db::cancel_booking_checked(&pool, ADMIN, 1, 1, Some(0))
+        db::cancel_booking_checked(&pool, ADMIN_ID, 1, 1, Some(0))
             .await
             .unwrap(),
         CancelOutcome::Stale
     );
     assert_eq!(count(&pool).await, 2);
     assert_eq!(
-        db::cancel_booking_checked(&pool, ADMIN, 1, 1, Some(2))
+        db::cancel_booking_checked(&pool, ADMIN_ID, 1, 1, Some(2))
             .await
             .unwrap(),
         CancelOutcome::Cancelled
@@ -524,7 +525,7 @@ async fn admin_waitlist_removal_does_not_promote() {
     let pool = fixture().await;
     db::signup_for_slot(&pool, 1, 1).await.unwrap();
     db::signup_for_slot(&pool, 1, 2).await.unwrap();
-    db::cancel_booking_checked(&pool, ADMIN, 1, 2, None)
+    db::cancel_booking_checked(&pool, ADMIN_ID, 1, 2, None)
         .await
         .unwrap();
     let rows = logged(&pool).await;
@@ -540,13 +541,13 @@ async fn admin_move_records_both_positions_after_the_swap() {
         .execute(&pool)
         .await
         .unwrap();
-    db::admin_add_member(&pool, ADMIN, 1, 1, 0, db::RosterList::Waitlist)
+    db::admin_add_member(&pool, ADMIN_ID, 1, 1, 0, db::RosterList::Waitlist)
         .await
         .unwrap();
-    db::admin_add_member(&pool, ADMIN, 1, 2, 1, db::RosterList::Waitlist)
+    db::admin_add_member(&pool, ADMIN_ID, 1, 2, 1, db::RosterList::Waitlist)
         .await
         .unwrap();
-    db::admin_move_waiter(&pool, ADMIN, 1, 2, 2, db::MoveDirection::Up)
+    db::admin_move_waiter(&pool, ADMIN_ID, 1, 2, 2, db::MoveDirection::Up)
         .await
         .unwrap();
     let rows = logged(&pool).await;
@@ -584,7 +585,7 @@ async fn admin_promotion_records_the_waitlist_snapshot() {
         .await
         .unwrap();
     assert_eq!(
-        db::promote_waitlist_checked(&pool, ADMIN, 1, 2, Some(2))
+        db::promote_waitlist_checked(&pool, ADMIN_ID, 1, 2, Some(2))
             .await
             .unwrap(),
         db::PromoteOutcome::Promoted
@@ -608,23 +609,23 @@ async fn rejected_admin_actions_do_not_create_activity() {
     let pool = fixture().await;
     db::signup_for_slot(&pool, 1, 1).await.unwrap();
     assert!(
-        db::admin_add_member(&pool, ADMIN, 1, 1, 1, db::RosterList::Waitlist)
+        db::admin_add_member(&pool, ADMIN_ID, 1, 1, 1, db::RosterList::Waitlist)
             .await
             .is_err()
     );
     assert!(
-        db::admin_add_member(&pool, ADMIN, 1, 2, 1, db::RosterList::Players)
+        db::admin_add_member(&pool, ADMIN_ID, 1, 2, 1, db::RosterList::Players)
             .await
             .is_err()
     );
     assert_eq!(
-        db::cancel_booking_checked(&pool, ADMIN, 1, 2, None)
+        db::cancel_booking_checked(&pool, ADMIN_ID, 1, 2, None)
             .await
             .unwrap(),
         CancelOutcome::NotSignedUp
     );
     assert_eq!(
-        db::promote_waitlist_checked(&pool, ADMIN, 1, 1, None)
+        db::promote_waitlist_checked(&pool, ADMIN_ID, 1, 1, None)
             .await
             .unwrap(),
         db::PromoteOutcome::PlayerListFull
@@ -653,22 +654,22 @@ async fn activity_failure_rolls_back_admin_changes() {
     .unwrap();
     let before = roster(&pool).await;
     assert!(
-        db::admin_add_member(&pool, ADMIN, 1, ADMIN, 0, db::RosterList::Players)
+        db::admin_add_member(&pool, ADMIN_ID, 1, ADMIN, 0, db::RosterList::Players)
             .await
             .is_err()
     );
     assert!(
-        db::admin_move_waiter(&pool, ADMIN, 1, 3, 0, db::MoveDirection::Up)
+        db::admin_move_waiter(&pool, ADMIN_ID, 1, 3, 0, db::MoveDirection::Up)
             .await
             .is_err()
     );
     assert!(
-        db::promote_waitlist_checked(&pool, ADMIN, 1, 3, Some(0))
+        db::promote_waitlist_checked(&pool, ADMIN_ID, 1, 3, Some(0))
             .await
             .is_err()
     );
     assert!(
-        db::cancel_booking_checked(&pool, ADMIN, 1, 1, Some(0))
+        db::cancel_booking_checked(&pool, ADMIN_ID, 1, 1, Some(0))
             .await
             .is_err()
     );
@@ -686,7 +687,7 @@ async fn activity_failure_rolls_back_admin_changes() {
     .await
     .unwrap();
     assert!(
-        db::cancel_booking_checked(&pool, ADMIN, 1, 1, Some(0))
+        db::cancel_booking_checked(&pool, ADMIN_ID, 1, 1, Some(0))
             .await
             .is_err()
     );
@@ -703,10 +704,10 @@ async fn activity_failure_rolls_back_admin_changes() {
 async fn admin_replacement_starts_a_new_lifecycle() {
     let pool = fixture().await;
     db::signup_for_slot(&pool, 1, 1).await.unwrap();
-    db::cancel_booking_checked(&pool, ADMIN, 1, 1, Some(1))
+    db::cancel_booking_checked(&pool, ADMIN_ID, 1, 1, Some(1))
         .await
         .unwrap();
-    db::admin_add_member(&pool, ADMIN, 1, 1, 2, db::RosterList::Players)
+    db::admin_add_member(&pool, ADMIN_ID, 1, 1, 2, db::RosterList::Players)
         .await
         .unwrap();
     db::cancel_booking_for_slot(&pool, 1, 1).await.unwrap();
@@ -740,14 +741,14 @@ async fn theme_fixture(starts_at: &str) -> SqlitePool {
 
 /// Removes player 1, which promotes waiter 2. Then promotes waiter 3 and adds member 1 again.
 async fn admin_edits(pool: &SqlitePool) {
-    db::cancel_booking_checked(pool, ADMIN, 1, 1, None)
+    db::cancel_booking_checked(pool, ADMIN_ID, 1, 1, None)
         .await
         .unwrap();
-    db::promote_waitlist_checked(pool, ADMIN, 1, 3, None)
+    db::promote_waitlist_checked(pool, ADMIN_ID, 1, 3, None)
         .await
         .unwrap();
     let revision = db::find_slot(pool, 1).await.unwrap().unwrap().revision;
-    db::admin_add_member(pool, ADMIN, 1, 1, revision, db::RosterList::Waitlist)
+    db::admin_add_member(pool, ADMIN_ID, 1, 1, revision, db::RosterList::Waitlist)
         .await
         .unwrap();
 }
@@ -836,7 +837,7 @@ async fn time_change_that_keeps_bookings_records_one_game_edit() {
     db::signup_for_slot(&pool, 1, 1).await.unwrap();
     db::edit_game(
         &pool,
-        ADMIN,
+        ADMIN_ID,
         &db::GameEdit {
             venue: "New court".into(),
             bookings: Some(BookingsChoice::Keep),
@@ -884,7 +885,7 @@ async fn time_change_that_clears_bookings_records_each_removed_member() {
     db::signup_for_slot(&pool, 1, 2).await.unwrap();
     db::edit_game(
         &pool,
-        ADMIN,
+        ADMIN_ID,
         &db::GameEdit {
             bookings: Some(BookingsChoice::Clear),
             ..game_edit(2, "2099-07-02T18:00:00Z", None)
@@ -943,7 +944,7 @@ async fn map_link_only_change_records_one_game_edit_without_a_booking_choice() {
     let link = "https://maps.example/court";
     db::edit_game(
         &pool,
-        ADMIN,
+        ADMIN_ID,
         &game_edit(1, "2099-07-01T22:30:00Z", Some(link)),
     )
     .await
@@ -968,7 +969,7 @@ async fn map_link_only_change_records_one_game_edit_without_a_booking_choice() {
     // An edit that changes nothing does not create a row.
     db::edit_game(
         &pool,
-        ADMIN,
+        ADMIN_ID,
         &game_edit(2, "2099-07-01T22:30:00Z", Some(link)),
     )
     .await
@@ -992,7 +993,7 @@ async fn activity_failure_rolls_back_a_game_edit() {
         bookings: Some(BookingsChoice::Clear),
         ..game_edit(1, "2099-07-02T18:00:00Z", None)
     };
-    assert!(db::edit_game(&pool, ADMIN, &edit).await.is_err());
+    assert!(db::edit_game(&pool, ADMIN_ID, &edit).await.is_err());
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
     assert_eq!(slot.datetime, "2099-07-01T22:30:00Z");
     assert_eq!(slot.player_ids(), vec![1]);
@@ -1018,7 +1019,7 @@ async fn documented_removal_query_lists_member_and_admin_removals_with_the_actor
     db::cancel_booking_for_slot(&pool, 1, 1).await.unwrap();
     db::signup_for_slot(&pool, 1, 1).await.unwrap();
     db::signup_for_slot(&pool, 1, 2).await.unwrap();
-    db::cancel_booking_checked(&pool, ADMIN, 1, 1, None)
+    db::cancel_booking_checked(&pool, ADMIN_ID, 1, 1, None)
         .await
         .unwrap();
     let rows: Vec<(String, String, String, Option<String>)> = sqlx::query(query)

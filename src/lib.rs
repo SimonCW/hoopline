@@ -14,6 +14,7 @@ pub mod scheduling;
 mod themes;
 
 use crate::{
+    activity::BookingsChoice,
     db::{
         CancelOutcome, MoveDirection, PromoteOutcome, RosterList, SignupOutcome, admin_add_member,
         admin_move_waiter, cancel_booking_checked, cancel_booking_for_slot, create_upcoming_slots,
@@ -340,15 +341,15 @@ async fn admin_edit_game(
     }
     let bookings = match form.bookings.as_deref() {
         None => None,
-        Some("keep") => Some(db::BookingsChoice::Keep),
-        Some("clear") => Some(db::BookingsChoice::Clear),
+        Some("keep") => Some(BookingsChoice::Keep),
+        Some("clear") => Some(BookingsChoice::Clear),
         Some(_) => {
             return Err(AppError::BadRequest(Problem::ChooseBookingAction));
         }
     };
     db::edit_game(
         &pool,
-        admin.id(),
+        admin.admin_id(),
         &db::GameEdit {
             slot_id,
             revision: form.revision,
@@ -583,7 +584,7 @@ async fn admin_remove_slot_user(
 ) -> Result<Html<String>, AppError> {
     match cancel_booking_checked(
         &pool,
-        current_user.id(),
+        current_user.admin_id(),
         slot_id,
         user_id,
         Some(form.revision),
@@ -627,7 +628,7 @@ async fn admin_promote_waitlist_user(
 ) -> Result<Html<String>, AppError> {
     match promote_waitlist_checked(
         &pool,
-        current_user.id(),
+        current_user.admin_id(),
         slot_id,
         user_id,
         Some(form.revision),
@@ -671,7 +672,7 @@ async fn admin_add_slot_user(
 ) -> Result<Html<String>, AppError> {
     admin_add_member(
         &pool,
-        current_user.id(),
+        current_user.admin_id(),
         slot_id,
         form.user_id,
         form.revision,
@@ -691,7 +692,7 @@ async fn admin_move_slot_user(
 ) -> Result<Html<String>, AppError> {
     admin_move_waiter(
         &pool,
-        current_user.id(),
+        current_user.admin_id(),
         slot_id,
         user_id,
         form.revision,
