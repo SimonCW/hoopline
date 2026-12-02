@@ -155,13 +155,13 @@ async fn admin_removal_and_its_automatic_promotion_do_not_create_activity() {
     db::signup_for_slot(&pool, 1, 1).await.unwrap();
     db::signup_for_slot(&pool, 1, 2).await.unwrap();
     assert_eq!(
-        db::cancel_booking_checked(&pool, 1, 1, Some(0))
+        db::cancel_booking_checked(&pool, 3, 1, 1, Some(0))
             .await
             .unwrap(),
         CancelOutcome::Stale
     );
     assert_eq!(
-        db::cancel_booking_checked(&pool, 1, 1, Some(2))
+        db::cancel_booking_checked(&pool, 3, 1, 1, Some(2))
             .await
             .unwrap(),
         CancelOutcome::Cancelled
@@ -302,10 +302,10 @@ async fn same_second_rebooking_has_a_new_lifecycle() {
 async fn admin_replacement_starts_a_new_lifecycle_without_logging_admin_actions() {
     let pool = fixture().await;
     db::signup_for_slot(&pool, 1, 1).await.unwrap();
-    db::cancel_booking_checked(&pool, 1, 1, Some(1))
+    db::cancel_booking_checked(&pool, 3, 1, 1, Some(1))
         .await
         .unwrap();
-    db::admin_add_member(&pool, 1, 1, 2, db::RosterList::Players)
+    db::admin_add_member(&pool, 3, 1, 1, 2, db::RosterList::Players)
         .await
         .unwrap();
     assert_eq!(count(&pool).await, 1);
@@ -322,26 +322,27 @@ async fn admin_add_move_promote_and_clear_do_not_create_activity() {
         .execute(&pool)
         .await
         .unwrap();
-    db::admin_add_member(&pool, 1, 1, 0, db::RosterList::Waitlist)
+    db::admin_add_member(&pool, 3, 1, 1, 0, db::RosterList::Waitlist)
         .await
         .unwrap();
-    db::admin_add_member(&pool, 1, 2, 1, db::RosterList::Waitlist)
+    db::admin_add_member(&pool, 3, 1, 2, 1, db::RosterList::Waitlist)
         .await
         .unwrap();
-    db::admin_move_waiter(&pool, 1, 2, 2, db::MoveDirection::Up)
+    db::admin_move_waiter(&pool, 3, 1, 2, 2, db::MoveDirection::Up)
         .await
         .unwrap();
     assert_eq!(
-        db::promote_waitlist_checked(&pool, 1, 2, Some(3))
+        db::promote_waitlist_checked(&pool, 3, 1, 2, Some(3))
             .await
             .unwrap(),
         db::PromoteOutcome::Promoted
     );
-    db::admin_add_member(&pool, 1, 3, 4, db::RosterList::Waitlist)
+    db::admin_add_member(&pool, 3, 1, 3, 4, db::RosterList::Waitlist)
         .await
         .unwrap();
     db::edit_game(
         &pool,
+        3,
         &db::GameEdit {
             slot_id: 1,
             revision: 5,

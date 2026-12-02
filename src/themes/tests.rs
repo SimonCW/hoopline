@@ -91,7 +91,9 @@ async fn credit_uses_tip_off_roster_whether_admin_or_worker_goes_first() {
             process_started_games(&pool, Utc::now()).await.unwrap();
         }
         assert_eq!(
-            db::cancel_booking_checked(&pool, 1, 1, None).await.unwrap(),
+            db::cancel_booking_checked(&pool, 2, 1, 1, None)
+                .await
+                .unwrap(),
             db::CancelOutcome::Cancelled
         );
         process_started_games(&pool, Utc::now()).await.unwrap();

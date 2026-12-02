@@ -324,7 +324,7 @@ async fn admin_edit_game_page(
 async fn admin_edit_game(
     State(pool): State<SqlitePool>,
     Path(slot_id): Path<i64>,
-    _admin: AdminIdentity,
+    admin: AdminIdentity,
     headers: HeaderMap,
     Form(form): Form<GameEditForm>,
 ) -> Result<Response, AppError> {
@@ -350,6 +350,7 @@ async fn admin_edit_game(
     };
     db::edit_game(
         &pool,
+        admin.id(),
         &db::GameEdit {
             slot_id,
             revision: form.revision,
@@ -584,7 +585,15 @@ async fn admin_remove_slot_user(
     current_user: AdminIdentity,
     Form(form): Form<RevisionForm>,
 ) -> Result<Html<String>, AppError> {
-    match cancel_booking_checked(&pool, slot_id, user_id, Some(form.revision)).await? {
+    match cancel_booking_checked(
+        &pool,
+        current_user.id(),
+        slot_id,
+        user_id,
+        Some(form.revision),
+    )
+    .await?
+    {
         CancelOutcome::Cancelled => {}
         CancelOutcome::NotSignedUp => {
             return Err(AppError::BadRequest(Problem::MemberNotSignedUp));
@@ -620,7 +629,15 @@ async fn admin_promote_waitlist_user(
     current_user: AdminIdentity,
     Form(form): Form<RevisionForm>,
 ) -> Result<Html<String>, AppError> {
-    match promote_waitlist_checked(&pool, slot_id, user_id, Some(form.revision)).await? {
+    match promote_waitlist_checked(
+        &pool,
+        current_user.id(),
+        slot_id,
+        user_id,
+        Some(form.revision),
+    )
+    .await?
+    {
         PromoteOutcome::Promoted => {}
         PromoteOutcome::NotWaitlisted => {
             return Err(AppError::BadRequest(Problem::TargetNotWaiting));
@@ -684,7 +701,15 @@ async fn admin_add_slot_user(
     current_user: AdminIdentity,
     Form(form): Form<AdminAddForm>,
 ) -> Result<Html<String>, AppError> {
-    admin_add_member(&pool, slot_id, form.user_id, form.revision, form.list).await?;
+    admin_add_member(
+        &pool,
+        current_user.id(),
+        slot_id,
+        form.user_id,
+        form.revision,
+        form.list,
+    )
+    .await?;
     let feedback = lang.text.member_added;
     render_admin_card(&pool, slot_id, current_user.id(), lang, feedback).await
 }
@@ -696,7 +721,15 @@ async fn admin_move_slot_user(
     current_user: AdminIdentity,
     Form(form): Form<AdminMoveForm>,
 ) -> Result<Html<String>, AppError> {
-    admin_move_waiter(&pool, slot_id, user_id, form.revision, form.direction).await?;
+    admin_move_waiter(
+        &pool,
+        current_user.id(),
+        slot_id,
+        user_id,
+        form.revision,
+        form.direction,
+    )
+    .await?;
     let feedback = lang.text.waitlist_updated;
     render_admin_card(&pool, slot_id, current_user.id(), lang, feedback).await
 }

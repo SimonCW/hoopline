@@ -26,6 +26,15 @@ pub(crate) enum MoveDirection {
     Down,
 }
 
+/// Identifies who changes a roster, with the member ID or the admin's member ID.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Actor {
+    /// A member changes their own booking. The start-time check applies.
+    Member(i64),
+    /// An admin changes a roster. Admins can edit games that have started.
+    Admin(i64),
+}
+
 async fn checked_admin_slot(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     slot_id: i64,
@@ -44,6 +53,7 @@ async fn checked_admin_slot(
 
 pub(crate) async fn admin_add_member(
     pool: &SqlitePool,
+    _admin_user_id: i64,
     slot_id: i64,
     user_id: i64,
     revision: i64,
@@ -100,6 +110,7 @@ pub(crate) async fn admin_add_member(
 
 pub(crate) async fn admin_move_waiter(
     pool: &SqlitePool,
+    _admin_user_id: i64,
     slot_id: i64,
     user_id: i64,
     revision: i64,
@@ -153,7 +164,11 @@ pub(crate) struct GameEdit {
     pub clear_bookings: Option<bool>,
 }
 
-pub(crate) async fn edit_game(pool: &SqlitePool, edit: &GameEdit) -> Result<(), AppError> {
+pub(crate) async fn edit_game(
+    pool: &SqlitePool,
+    _admin_user_id: i64,
+    edit: &GameEdit,
+) -> Result<(), AppError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     checked_admin_slot(&mut tx, edit.slot_id, edit.revision).await?;
     if edit.datetime <= crate::clock::now() {
@@ -818,20 +833,29 @@ pub async fn cancel_booking_for_slot(
         slot_id,
         user_id,
         None,
-        Some(user_id),
+        Actor::Member(user_id),
         crate::clock::now,
     )
     .await
 }
 
+/// Removes a member's booking as an admin, also from a game that has started.
 pub(crate) async fn cancel_booking_checked(
     pool: &SqlitePool,
+    admin_user_id: i64,
     slot_id: i64,
     user_id: i64,
     revision: Option<i64>,
 ) -> Result<CancelOutcome, sqlx::Error> {
-    // This entry point is for administrative removal, not player cancellation.
-    cancel_booking(pool, slot_id, user_id, revision, None, crate::clock::now).await
+    cancel_booking(
+        pool,
+        slot_id,
+        user_id,
+        revision,
+        Actor::Admin(admin_user_id),
+        crate::clock::now,
+    )
+    .await
 }
 
 async fn cancel_booking(
@@ -839,14 +863,12 @@ async fn cancel_booking(
     slot_id: i64,
     user_id: i64,
     revision: Option<i64>,
-    actor_user_id: Option<i64>,
+    actor: Actor,
     clock: impl FnOnce() -> DateTime<Utc>,
 ) -> Result<CancelOutcome, sqlx::Error> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = clock();
-    if let Some(outcome) =
-        cancellation_slot_status(&mut tx, slot_id, revision, actor_user_id.map(|_| now)).await?
-    {
+    if let Some(outcome) = cancellation_slot_status(&mut tx, slot_id, revision, actor, now).await? {
         return Ok(outcome);
     }
 
@@ -866,8 +888,9 @@ async fn cancel_booking(
         booking.try_get("is_waitlist")?,
     );
 
-    let cancellation_id = if let Some(actor_user_id) = actor_user_id {
-        Some(
+    let cancellation = match actor {
+        Actor::Member(actor_user_id) => Some((
+            actor_user_id,
             record_booking_at(
                 &mut tx,
                 BookingActivity {
@@ -880,10 +903,11 @@ async fn cancel_booking(
                 now,
             )
             .await?,
-        )
-    } else {
-        crate::themes::settle_before_roster_edit(&mut tx, slot_id, now).await?;
-        None
+        )),
+        Actor::Admin(_) => {
+            crate::themes::settle_before_roster_edit(&mut tx, slot_id, now).await?;
+            None
+        }
     };
 
     sqlx::query("DELETE FROM bookings WHERE id = ?")
@@ -903,7 +927,7 @@ async fn cancel_booking(
     .await?;
 
     if is_waitlist == 0 {
-        promote_first_waiter(&mut tx, slot_id, actor_user_id.zip(cancellation_id), now).await?;
+        promote_first_waiter(&mut tx, slot_id, cancellation, now).await?;
     }
     increment_slot_revision(&mut tx, slot_id).await?;
     tx.commit().await?;
@@ -1002,7 +1026,7 @@ async fn enqueue_promotion(
     Ok(())
 }
 
-/// Promotes a waitlisted user into the player list.
+/// Promotes a waitlisted user into the player list on behalf of an admin.
 /// Used by integration tests.
 ///
 /// # Errors
@@ -1010,14 +1034,16 @@ async fn enqueue_promotion(
 /// Returns an error when querying or writing booking data fails.
 pub async fn promote_waitlist_user(
     pool: &SqlitePool,
+    admin_user_id: i64,
     slot_id: i64,
     user_id: i64,
 ) -> Result<PromoteOutcome, sqlx::Error> {
-    promote_waitlist_checked(pool, slot_id, user_id, None).await
+    promote_waitlist_checked(pool, admin_user_id, slot_id, user_id, None).await
 }
 
 pub(crate) async fn promote_waitlist_checked(
     pool: &SqlitePool,
+    _admin_user_id: i64,
     slot_id: i64,
     user_id: i64,
     revision: Option<i64>,
@@ -1111,12 +1137,13 @@ async fn cancellation_slot_status(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     slot_id: i64,
     revision: Option<i64>,
-    member_now: Option<DateTime<Utc>>,
+    actor: Actor,
+    now: DateTime<Utc>,
 ) -> Result<Option<CancelOutcome>, sqlx::Error> {
     let slot = sqlx::query(
         "SELECT revision, julianday(datetime) <= julianday(?) AS started FROM slots WHERE id = ?",
     )
-    .bind(member_now.map(|now| now.to_rfc3339_opts(SecondsFormat::Micros, true)))
+    .bind(now.to_rfc3339_opts(SecondsFormat::Micros, true))
     .bind(slot_id)
     .fetch_optional(&mut **tx)
     .await?;
@@ -1128,10 +1155,12 @@ async fn cancellation_slot_status(
     {
         return Ok(Some(CancelOutcome::Stale));
     }
-    if slot.try_get::<Option<bool>, _>("started")? == Some(true) {
-        return Ok(Some(CancelOutcome::Started));
+    // Members cannot cancel after the start. Admins can still correct the roster.
+    let started = slot.try_get::<Option<bool>, _>("started")? == Some(true);
+    match actor {
+        Actor::Member(_) if started => Ok(Some(CancelOutcome::Started)),
+        Actor::Member(_) | Actor::Admin(_) => Ok(None),
     }
-    Ok(None)
 }
 
 async fn list_active_slot_schedules(
@@ -1375,9 +1404,11 @@ mod tests {
         assert_eq!(booked_at, "2099-01-01T18:59:59.000000Z");
 
         clock.set(before);
-        let result = super::cancel_booking(&pool, 1, 1, None, Some(1), || clock.replace(start))
-            .await
-            .unwrap();
+        let result = super::cancel_booking(&pool, 1, 1, None, super::Actor::Member(1), || {
+            clock.replace(start)
+        })
+        .await
+        .unwrap();
         assert_eq!(result, super::CancelOutcome::Cancelled);
         assert_eq!(clock.get(), start);
         let times: Vec<String> =
@@ -1421,7 +1452,7 @@ mod tests {
     #[tokio::test]
     async fn admin_removal_enqueues_a_promotion_job() {
         let pool = promotion_fixture().await;
-        super::cancel_booking_checked(&pool, 1, 1, None)
+        super::cancel_booking_checked(&pool, 3, 1, 1, None)
             .await
             .unwrap();
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM push_jobs")
@@ -1438,7 +1469,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        super::promote_waitlist_checked(&pool, 1, 2, None)
+        super::promote_waitlist_checked(&pool, 3, 1, 2, None)
             .await
             .unwrap();
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM push_jobs")
