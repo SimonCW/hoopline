@@ -21,7 +21,8 @@ button, summary { cursor: pointer; }
 a { color: var(--accent); }
 :focus-visible { outline: 3px solid #1459b7; outline-offset: 4px; }
 [tabindex="-1"]:focus { outline: 3px solid #1459b7; outline-offset: 3px; }
-.app-shell { max-width: 70rem; margin: auto; padding: .75rem 1rem 1rem; }
+/* One centered column. Cards stay at a comfortable reading width on large screens. */
+.app-shell { max-width: 43rem; margin: auto; padding: .75rem 1rem 1rem; }
 .card { background: white; border: 1px solid #d9e2dd; border-radius: 1rem; padding: 1rem; }
 .welcome-shell { max-width: 28rem; margin: 8svh auto 2rem; }
 .welcome-shell:has(.install-banner:not([hidden])) { margin-top: 0; }
@@ -146,9 +147,6 @@ footer { color: var(--muted); text-align: center; font-size: .8rem; padding: 2re
     .waitlist-alert-help { text-align: end; }
     .roster-columns { grid-template-columns: 1fr 1fr; }
     .slot-actions form, .slot-actions > a { width: 12rem; }
-}
-@media (min-width: 60rem) {
-    .slot-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
 }
 
 /* The photographs stay behind opaque cards, so game details remain easy to read. */

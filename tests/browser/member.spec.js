@@ -187,6 +187,28 @@ test('header buttons do not wrap and the name pill stays on one line', async ({ 
   expect(icon.width).toBeLessThanOrEqual(48);
 });
 
+test('desktop shows one centered column with a two-column roster', async ({ page }) => {
+  await createMember(page);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const cards = page.getByTestId('slot-card');
+  expect(await cards.count()).toBeGreaterThan(1);
+  const boxes = await cards.evaluateAll(elements => elements.map(element => element.getBoundingClientRect().toJSON()));
+  for (const box of boxes) {
+    expect(box.x).toBeCloseTo(boxes[0].x, 0);
+    expect(box.width).toBeLessThanOrEqual(41 * 16);
+    expect(Math.abs((box.x + box.width / 2) - 640)).toBeLessThan(2);
+  }
+  for (let index = 1; index < boxes.length; index += 1) {
+    expect(boxes[index].y).toBeGreaterThan(boxes[index - 1].y + boxes[index - 1].height - 1);
+  }
+  const card = cards.first();
+  await card.locator('.roster > summary').click();
+  const [players, waitlist] = await card.locator('.roster-columns > section').evaluateAll(sections =>
+    sections.map(section => section.getBoundingClientRect().toJSON()));
+  expect(waitlist.x).toBeGreaterThan(players.x + players.width - 1);
+  expect(waitlist.y).toBeCloseTo(players.y, 0);
+});
+
 test('phone widths, long names, touch targets and keyboard selection', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByTestId('slot-card')).toHaveCount(0);
