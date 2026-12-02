@@ -27,7 +27,7 @@ use askama::Template;
 use axum::{
     Extension, Form, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, Query, State},
+    extract::{DefaultBodyLimit, Path, State},
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
@@ -141,18 +141,6 @@ fn validate_map_url(value: Option<&str>) -> Result<Option<String>, AppError> {
         return Err(AppError::BadRequest(Problem::BadMapLink));
     }
     Ok(Some(value.into()))
-}
-
-#[derive(Default, Deserialize)]
-struct ViewQuery {
-    mode: Option<String>,
-}
-
-impl ViewQuery {
-    fn admin_mode(&self, is_admin: bool) -> bool {
-        let _ = &self.mode;
-        is_admin
-    }
 }
 
 #[derive(Template)]
@@ -427,14 +415,13 @@ async fn admin_edit_game(
         },
     )
     .await?;
-    Ok(identity_redirect(&headers, "/slots?mode=admin"))
+    Ok(identity_redirect(&headers, "/slots"))
 }
 
 async fn index(
     State(pool): State<SqlitePool>,
     lang: Language,
     Extension(push_config): Extension<push::Config>,
-    Query(view): Query<ViewQuery>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let Some(current_user) = current_user_from_headers(&pool, &headers).await? else {
@@ -457,12 +444,12 @@ async fn index(
         identity_refresh_html: String::new(),
         current_user_id,
         current_user_is_admin,
-        admin_mode: view.admin_mode(current_user_is_admin),
+        admin_mode: current_user_is_admin,
         push_state: push::device_state(&pool, &push_config, &headers, current_user_id)
             .await
             .unwrap_or("unavailable"),
         generation_feedback: String::new(),
-        users: if view.admin_mode(current_user_is_admin) {
+        users: if current_user_is_admin {
             list_users(&pool).await?
         } else {
             Vec::new()
@@ -480,7 +467,6 @@ async fn slots_fragment(
     State(pool): State<SqlitePool>,
     lang: Language,
     Extension(push_config): Extension<push::Config>,
-    Query(view): Query<ViewQuery>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let current_user = current_user_from_headers(&pool, &headers).await?;
@@ -505,12 +491,12 @@ async fn slots_fragment(
         lang,
         current_user_id,
         current_user_is_admin,
-        admin_mode: view.admin_mode(current_user_is_admin),
+        admin_mode: current_user_is_admin,
         push_state: push::device_state(&pool, &push_config, &headers, current_user_id)
             .await
             .unwrap_or("unavailable"),
         generation_feedback: String::new(),
-        users: if view.admin_mode(current_user_is_admin) {
+        users: if current_user_is_admin {
             list_users(&pool).await?
         } else {
             Vec::new()
@@ -524,7 +510,6 @@ async fn signup_slot(
     State(pool): State<SqlitePool>,
     Extension(push_config): Extension<push::Config>,
     Path(slot_id): Path<i64>,
-    Query(view): Query<ViewQuery>,
     current_user: BookingIdentity,
     (lang, headers): (Language, HeaderMap),
     body: Bytes,
@@ -596,8 +581,8 @@ async fn signup_slot(
         slot,
         current_user_id: Some(current_user.id()),
         current_user_is_admin: current_user.is_admin(),
-        admin_mode: view.admin_mode(current_user.is_admin()),
-        users: if view.admin_mode(current_user.is_admin()) {
+        admin_mode: current_user.is_admin(),
+        users: if current_user.is_admin() {
             list_users(&pool).await?
         } else {
             Vec::new()
@@ -610,7 +595,6 @@ async fn cancel_slot(
     State(pool): State<SqlitePool>,
     lang: Language,
     Path(slot_id): Path<i64>,
-    Query(view): Query<ViewQuery>,
     current_user: BookingIdentity,
 ) -> Result<Html<String>, AppError> {
     match cancel_booking_for_slot(&pool, slot_id, current_user.id()).await? {
@@ -636,8 +620,8 @@ async fn cancel_slot(
         slot,
         current_user_id: Some(current_user.id()),
         current_user_is_admin: current_user.is_admin(),
-        admin_mode: view.admin_mode(current_user.is_admin()),
-        users: if view.admin_mode(current_user.is_admin()) {
+        admin_mode: current_user.is_admin(),
+        users: if current_user.is_admin() {
             list_users(&pool).await?
         } else {
             Vec::new()
@@ -1025,7 +1009,7 @@ async fn admin_login(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    let mut response = identity_redirect(&headers, "/slots?mode=admin");
+    let mut response = identity_redirect(&headers, "/slots");
     response
         .headers_mut()
         .append(header::SET_COOKIE, admin_cookie(&token, 43_200)?);

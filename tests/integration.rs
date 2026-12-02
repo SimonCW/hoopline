@@ -63,8 +63,8 @@ async fn browser_language_respects_quality_and_cookie() {
 async fn language_form_redirects_only_to_safe_app_pages() {
     let app = app_with_pool(test_pool().await);
     for (target, expected) in [
-        ("/slots?mode=admin", "/slots?mode=admin"),
-        ("/slots?mode=admin#slot-23", "/slots?mode=admin#slot-23"),
+        ("/slots?page=2", "/slots?page=2"),
+        ("/slots?page=2#slot-23", "/slots?page=2#slot-23"),
         ("/admin/slots/1/edit", "/admin/slots/1/edit"),
         ("https://example.com/slots", "/"),
         ("//example.com/slots", "/"),
@@ -707,21 +707,17 @@ async fn booking_mutations_increment_revision_once_and_failures_do_not() {
 }
 
 #[tokio::test]
-async fn admin_mode_is_explicit_and_requires_admin_identity() {
+async fn admin_mode_requires_admin_session() {
     let pool = test_pool().await;
     for (cookie, uri, expected) in [
         ("user_id=1", "/slots", false),
+        ("user_id=1; admin_session=test-session", "/slots", true),
         (
             "user_id=1; admin_session=test-session",
-            "/slots?mode=admin",
+            "/slots/fragment",
             true,
         ),
-        (
-            "user_id=1; admin_session=test-session",
-            "/slots/fragment?mode=admin",
-            true,
-        ),
-        ("user_id=2", "/slots?mode=admin", false),
+        ("user_id=2", "/slots", false),
     ] {
         let response = app_with_pool(pool.clone())
             .oneshot(

@@ -47,7 +47,7 @@ test('admin pages keep German through login, updates, and validation', async ({ 
   await expect(page).toHaveURL(/\/admin\/login$/);
   await page.getByLabel('Passwort', { exact: true }).fill('admin');
   await page.getByRole('button', { name: 'Admin-Bereich öffnen' }).click();
-  await expect(page).toHaveURL(/\/slots\?mode=admin$/);
+  await expect(page).toHaveURL(/\/slots$/);
   await expect(page.getByText('Admin-Modus')).toBeVisible();
 
   const edit = page.locator('#slot-2').getByRole('link', { name: 'Spiel bearbeiten' });

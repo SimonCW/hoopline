@@ -64,7 +64,7 @@ test.describe('admin session boundary', () => {
     await expect(admin.page.getByText('admin access required', { exact: true })).toBeVisible();
     // Retain the actual cookie. Server-side expiry, not browser deletion, rejects it.
     expect((await admin.context.cookies()).find(cookie => cookie.name === 'admin_session').value).toBe(session.value);
-    await admin.page.goto('/slots?mode=admin');
+    await admin.page.goto('/slots');
     await expect(admin.page.locator('.identity-name')).toHaveText(admin.name);
     await expect(admin.page.getByRole('link', { name: 'Edit this game' })).toHaveCount(0);
     await expect(admin.card.getByRole('button', { name: 'Sign Up', exact: true })).toBeVisible();

@@ -38,11 +38,11 @@
         {% elif current_user_id.is_none() %}
         <a class="btn btn-primary" href="#user-selector">{{ lang.text.select_to_join }}</a>
         {% elif slot.user_is_signed_up(current_user_id) %}
-        <form hx-post="/slots/{{ slot.id }}/cancel{% if admin_mode %}?mode=admin{% endif %}" hx-confirm="{{ lang.text.confirm_cancel }}">
+        <form hx-post="/slots/{{ slot.id }}/cancel" hx-confirm="{{ lang.text.confirm_cancel }}">
             <button id="slot-action-{{ slot.id }}" type="submit" class="btn btn-secondary">{{ lang.text.cancel_booking }}</button>
         </form>
         {% elif slot.can_accept_signup() %}
-        <form data-signup {% if slot.players.len() >= slot.max_players %}data-join-waitlist{% endif %} hx-post="/slots/{{ slot.id }}/signup{% if admin_mode %}?mode=admin{% endif %}">
+        <form data-signup {% if slot.players.len() >= slot.max_players %}data-join-waitlist{% endif %} hx-post="/slots/{{ slot.id }}/signup">
             <button id="slot-action-{{ slot.id }}" type="submit" class="btn btn-primary">{% if slot.players.len() < slot.max_players %}{{ lang.text.signup }}{% else %}{{ lang.text.join_waitlist }}{% endif %}</button>
             {% if slot.players.len() >= slot.max_players %}
             <p class="muted" data-alert-hint hidden>{{ lang.text.alert_hint }}</p>
