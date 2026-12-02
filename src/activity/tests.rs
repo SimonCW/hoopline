@@ -24,6 +24,15 @@ async fn seed(pool: &SqlitePool) {
     .unwrap();
 }
 
+/// Asserts that the change failed because of the test trigger, not for another reason.
+fn assert_trigger_failure<T: std::fmt::Debug, E: std::fmt::Debug>(result: Result<T, E>) {
+    let error = format!(
+        "{:?}",
+        result.expect_err("the trigger must reject the change")
+    );
+    assert!(error.contains("test failure"), "{error}");
+}
+
 async fn count(pool: &SqlitePool) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM activity_log")
         .fetch_one(pool)
@@ -162,7 +171,7 @@ async fn activity_failure_rolls_back_signup_and_cancellation() {
     .execute(&pool)
     .await
     .unwrap();
-    assert!(db::signup_for_slot(&pool, 1, 1).await.is_err());
+    assert_trigger_failure(db::signup_for_slot(&pool, 1, 1).await);
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
     assert_eq!(slot.players.len(), 0);
     assert_eq!(slot.revision, 0);
@@ -181,7 +190,7 @@ async fn activity_failure_rolls_back_signup_and_cancellation() {
     .execute(&pool)
     .await
     .unwrap();
-    assert!(db::cancel_booking_for_slot(&pool, 1, 1).await.is_err());
+    assert_trigger_failure(db::cancel_booking_for_slot(&pool, 1, 1).await);
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
     assert_eq!(slot.player_ids(), vec![1]);
     assert_eq!(slot.waitlist_ids(), vec![2]);
@@ -656,26 +665,14 @@ async fn activity_failure_rolls_back_admin_changes() {
     .await
     .unwrap();
     let before = roster(&pool).await;
-    assert!(
-        db::admin_add_member(&pool, ADMIN_ID, 1, ADMIN, 0, db::RosterList::Players)
-            .await
-            .is_err()
+    assert_trigger_failure(
+        db::admin_add_member(&pool, ADMIN_ID, 1, ADMIN, 0, db::RosterList::Players).await,
     );
-    assert!(
-        db::admin_move_waiter(&pool, ADMIN_ID, 1, 3, 0, db::MoveDirection::Up)
-            .await
-            .is_err()
+    assert_trigger_failure(
+        db::admin_move_waiter(&pool, ADMIN_ID, 1, 3, 0, db::MoveDirection::Up).await,
     );
-    assert!(
-        db::promote_waitlist_checked(&pool, ADMIN_ID, 1, 3, Some(0))
-            .await
-            .is_err()
-    );
-    assert!(
-        db::cancel_booking_checked(&pool, ADMIN_ID, 1, 1, Some(0))
-            .await
-            .is_err()
-    );
+    assert_trigger_failure(db::promote_waitlist_checked(&pool, ADMIN_ID, 1, 3, Some(0)).await);
+    assert_trigger_failure(db::cancel_booking_checked(&pool, ADMIN_ID, 1, 1, Some(0)).await);
     assert_eq!(roster(&pool).await, before);
     assert_eq!(count(&pool).await, 0);
 
@@ -689,11 +686,7 @@ async fn activity_failure_rolls_back_admin_changes() {
     .execute(&pool)
     .await
     .unwrap();
-    assert!(
-        db::cancel_booking_checked(&pool, ADMIN_ID, 1, 1, Some(0))
-            .await
-            .is_err()
-    );
+    assert_trigger_failure(db::cancel_booking_checked(&pool, ADMIN_ID, 1, 1, Some(0)).await);
     assert_eq!(roster(&pool).await, before);
     assert_eq!(count(&pool).await, 0);
     let jobs: i64 = sqlx::query_scalar("SELECT count(*) FROM push_jobs")
@@ -996,7 +989,7 @@ async fn activity_failure_rolls_back_a_game_edit() {
         bookings: Some(BookingsChoice::Clear),
         ..game_edit(1, "2099-07-02T18:00:00Z", None)
     };
-    assert!(db::edit_game(&pool, ADMIN_ID, &edit).await.is_err());
+    assert_trigger_failure(db::edit_game(&pool, ADMIN_ID, &edit).await);
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
     assert_eq!(slot.datetime, "2099-07-01T22:30:00Z");
     assert_eq!(slot.player_ids(), vec![1]);
