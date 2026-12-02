@@ -882,7 +882,10 @@ fn card_redirect(slot_id: i64) -> Response {
     Redirect::to(&format!("/slots#slot-{slot_id}")).into_response()
 }
 
-/// Finds the member whose name matches `name` exactly, ignoring case.
+/// Finds the member whose name matches `name` exactly, ignoring the case of A–Z.
+///
+/// SQLite `NOCASE` folds only ASCII letters. The duplicate check for new
+/// members uses the same rule.
 ///
 /// Older data can have names that differ only in case. Then only the
 /// case-sensitive match counts, so a typed name never picks another member.

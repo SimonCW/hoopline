@@ -14,6 +14,7 @@ test('a member signs in by exact name, books, and cancels through the confirmati
   const notice = page.locator('noscript > p.request-error');
   await expect(notice).toBeVisible();
   await expect(notice).toContainText('Booking works without JavaScript.');
+  await expect(notice).toContainText('the refresh button');
 
   // A partial name does not sign in. The error page links back.
   await page.getByLabel('Your name').fill('Scenario Al');

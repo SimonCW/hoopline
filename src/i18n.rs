@@ -466,7 +466,7 @@ copybook! {
     language: "Language (reloads page)", "Sprache (Seite lädt neu)";
     apply_language: "Apply language", "Sprache übernehmen";
     skip_to_content: "Skip to content", "Zum Inhalt";
-    enable_javascript: "Booking works without JavaScript. Type your exact name to sign in. Name suggestions, waitlist alerts, themes, and the admin editors need JavaScript.", "Die Anmeldung zu Spielen funktioniert ohne JavaScript. Gib deinen Namen genau ein, um dich anzumelden. Namensvorschläge, Wartelisten-Benachrichtigungen, Designs und die Admin-Bearbeitung brauchen JavaScript.";
+    enable_javascript: "Booking works without JavaScript. To sign in, type your name exactly as it is saved. Name suggestions, the refresh button, waitlist alerts, themes, and the admin editors need JavaScript.", "Die Anmeldung zu Spielen funktioniert ohne JavaScript. Gib deinen Namen genau so ein, wie er gespeichert ist. Namensvorschläge, die Schaltfläche zum Aktualisieren, Wartelisten-Benachrichtigungen, Designs und die Admin-Bearbeitung brauchen JavaScript.";
     install: "Install {app}", "{app} installieren";
     install_button: "Install", "Installieren";
     dismiss_install: "Dismiss install banner", "Installationshinweis ausblenden";
