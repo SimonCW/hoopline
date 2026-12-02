@@ -11,8 +11,8 @@ async function enterAdmin(page) {
   await expect(page.getByRole('button', { name: 'Leave Admin' })).toBeVisible();
 }
 
-test('admin mode adds and reorders waitlisted members', async ({ page, context, baseURL }) => {
-  const names = [`Admin test ${randomUUID()}`, `Admin test ${randomUUID()}`];
+async function createMembers(page, count) {
+  const names = Array.from({ length: count }, () => `Admin test ${randomUUID()}`);
   for (const name of names) {
     await page.goto('/');
     await page.locator('#new-member > summary').click();
@@ -20,20 +20,31 @@ test('admin mode adds and reorders waitlisted members', async ({ page, context, 
     await page.getByRole('button', { name: 'Create and continue' }).click();
     await page.getByRole('button', { name: 'Log out' }).click();
   }
+  return names;
+}
+
+// Type part of the unique ID, select the suggestion, and submit the hidden member ID.
+async function addThroughSearch(card, name, list) {
+  if (!(await card.locator('.admin-add').evaluate(details => details.open))) {
+    await card.locator('.admin-add > summary').click();
+  }
+  const search = card.getByRole('combobox', { name: 'Member' });
+  await search.fill(name.slice(11, 19));
+  await card.getByRole('option', { name }).click();
+  await expect(search).toHaveValue(name);
+  await card.locator('select[name="list"]').selectOption(list);
+  await card.getByRole('button', { name: 'Add member' }).click();
+  await expect(card.locator('[data-feedback]')).toHaveText('Member added.');
+}
+
+test('admin mode adds and reorders waitlisted members', async ({ page, context, baseURL }) => {
+  const names = await createMembers(page, 2);
   await context.addCookies([{ name: 'user_id', value: '1', url: baseURL }]);
   await enterAdmin(page);
   await expect(page.getByText('Admin mode', { exact: true }).last()).toBeVisible();
   const card = page.getByTestId('slot-card').first();
-  await card.locator('.admin-add > summary').click();
-  await card.locator('select[name="user_id"]').selectOption({ label: names[0] });
-  await card.locator('select[name="list"]').selectOption('waitlist');
-  await card.getByRole('button', { name: 'Add member' }).click();
-  await expect(card.locator('[data-feedback]')).toHaveText('Member added.');
-  await card.locator('.admin-add > summary').click();
-  await card.locator('select[name="user_id"]').selectOption({ label: names[1] });
-  await card.locator('select[name="list"]').selectOption('waitlist');
-  await card.getByRole('button', { name: 'Add member' }).click();
-  await expect(card.locator('[data-feedback]')).toHaveText('Member added.');
+  await addThroughSearch(card, names[0], 'waitlist');
+  await addThroughSearch(card, names[1], 'waitlist');
   await card.locator('.roster > summary').click();
   const rows = card.getByTestId('waitlist-row');
   await expect(rows.locator('.member-name')).toHaveText(names);
@@ -46,6 +57,52 @@ test('admin mode adds and reorders waitlisted members', async ({ page, context, 
     await expect(rows).toHaveCount(1 - count);
   }
   await expect(rows).toHaveCount(0);
+  const results = await new AxeBuilder({ page }).analyze();
+  expect(results.violations).toEqual([]);
+});
+
+test('admin adds a member through the name search', async ({ page, context, baseURL }) => {
+  const names = await createMembers(page, 2);
+  await context.addCookies([{ name: 'user_id', value: '1', url: baseURL }]);
+  await enterAdmin(page);
+  const cards = page.getByTestId('slot-card');
+  // One combobox per card, each with its own IDs.
+  const ids = await page.locator('.admin-add [role="combobox"]').evaluateAll(inputs => inputs.map(input => [
+    input.id, input.getAttribute('aria-controls'), input.getAttribute('aria-describedby'),
+  ]));
+  expect(ids.length).toBe(await cards.count());
+  expect(ids.length).toBeGreaterThan(1);
+  expect(new Set(ids.flat()).size).toBe(ids.length * 3);
+  await expect(page.locator('select[data-search-fallback]').first()).toBeHidden();
+
+  const card = cards.first();
+  await card.locator('.admin-add > summary').click();
+  const search = card.getByRole('combobox', { name: 'Member' });
+  // Typed text without a selected suggestion is not submitted.
+  await search.fill(names[0]);
+  await expect(card.getByRole('option', { name: names[0] })).toBeVisible();
+  await card.getByRole('button', { name: 'Add member' }).click();
+  expect(await search.evaluate(input => input.validity.valid)).toBe(false);
+  await expect(card.locator('[data-feedback]')).toHaveCount(0);
+  await card.getByRole('option', { name: names[0] }).click();
+  await expect(card.getByRole('status').filter({ hasText: `${names[0]} selected` })).toBeVisible();
+  const memberId = await card.locator('input[type="hidden"][name="user_id"]').inputValue();
+  expect(memberId).toMatch(/^\d+$/);
+  await card.locator('select[name="list"]').selectOption('players');
+  await card.getByRole('button', { name: 'Add member' }).click();
+  await expect(card.locator('[data-feedback]')).toHaveText('Member added.');
+
+  // The swapped card gets a new combobox. Added members are no longer suggested.
+  await card.locator('.admin-add > summary').click();
+  await card.getByRole('combobox', { name: 'Member' }).fill(names[0]);
+  await expect(card.getByRole('option', { name: names[0] })).toHaveCount(0);
+  await addThroughSearch(card, names[1], 'players');
+
+  // Check the saved roster after a fresh page load.
+  await page.reload();
+  const saved = page.getByTestId('slot-card').first();
+  await saved.locator('.roster > summary').click();
+  await expect(saved.getByTestId('player-row').locator('.member-name')).toContainText(names);
   const results = await new AxeBuilder({ page }).analyze();
   expect(results.violations).toEqual([]);
 });
@@ -87,6 +144,22 @@ test('admin can edit a game and the recurring release setting', async ({ page, c
   await expect(release).toHaveValue('19:00');
   const accessibility = await new AxeBuilder({ page }).analyze();
   expect(accessibility.violations).toEqual([]);
+});
+
+test('admin generates open games from the schedule page', async ({ page, context, baseURL }) => {
+  await context.addCookies([{ name: 'user_id', value: '1', url: baseURL }]);
+  await enterAdmin(page);
+  await expect(page.getByRole('button', { name: 'Generate open games' })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Edit recurring schedule' }).click();
+  await expect(page.getByRole('heading', { name: 'Recurring schedule' })).toBeVisible();
+  await Promise.all([
+    page.waitForURL(/\/admin\/slots\/generate#generation-result$/),
+    page.getByRole('button', { name: 'Generate open games' }).click(),
+  ]);
+  await expect(page.getByRole('status').filter({ hasText: /^Created \d+ games?\./ })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Recurring schedule' })).toBeVisible();
+  const results = await new AxeBuilder({ page }).analyze();
+  expect(results.violations).toEqual([]);
 });
 
 test('password controls admin access and leave keeps the member', async ({ page, context, baseURL }) => {

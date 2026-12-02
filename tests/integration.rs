@@ -1326,9 +1326,10 @@ async fn manual_generation_reports_conflicting_linked_game() {
             Request::builder()
                 .method("POST")
                 .uri("/admin/slots/generate")
+                .header("sec-fetch-site", "same-origin")
                 .header(header::COOKIE, "user_id=1; admin_session=test-session")
-                .header("x-hoopline-user", "1")
-                .body(Body::empty())
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from("user_id=1"))
                 .unwrap(),
         )
         .await
@@ -1772,6 +1773,7 @@ async fn post_admin_remove_triggers_waitlist_promotion() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = response_body_string(response).await;
     assert!(body.contains("Remove"));
+    assert!(body.contains("aria-label=\"Remove "), "{body}");
 
     let removed_count: i64 =
         sqlx::query("SELECT COUNT(*) as count FROM bookings WHERE slot_id = ? AND user_id = ?")
@@ -1854,15 +1856,153 @@ async fn post_admin_generate_slots_rejects_non_admin() {
             Request::builder()
                 .method("POST")
                 .uri("/admin/slots/generate")
+                .header("sec-fetch-site", "same-origin")
                 .header(header::COOKIE, "user_id=2")
-                .header("x-hoopline-user", "2")
-                .body(Body::empty())
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from("user_id=2"))
                 .unwrap(),
         )
         .await
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn post_admin_generate_slots_rejects_a_stale_page_member() {
+    let pool = test_pool().await;
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM slots")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    for body in ["user_id=2", "user_id=", "", "user_id=not-an-id"] {
+        let response = app_with_pool(pool.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/admin/slots/generate")
+                    .header("sec-fetch-site", "same-origin")
+                    .header(header::COOKIE, "user_id=1; admin_session=test-session")
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT, "{body}");
+    }
+    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM slots")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(after, before);
+}
+
+async fn generate_with_headers(pool: &sqlx::SqlitePool, headers: &[(&str, &str)]) -> StatusCode {
+    let mut request = Request::builder()
+        .method("POST")
+        .uri("/admin/slots/generate")
+        .header(header::COOKIE, "user_id=1; admin_session=test-session")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    app_with_pool(pool.clone())
+        .oneshot(request.body(Body::from("user_id=1")).unwrap())
+        .await
+        .unwrap()
+        .status()
+}
+
+#[tokio::test]
+async fn generate_rejects_cross_site_and_unmarked_posts() {
+    let pool = test_pool().await;
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM slots")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    for headers in [
+        &[("sec-fetch-site", "cross-site")][..],
+        // Another app on the same registrable domain, such as another *.hostim.app app.
+        &[("sec-fetch-site", "same-site")][..],
+        &[("sec-fetch-site", "none")][..],
+        // A same-origin Origin does not override a cross-site Sec-Fetch-Site.
+        &[
+            ("sec-fetch-site", "cross-site"),
+            ("host", "hoopline.test"),
+            ("origin", "https://hoopline.test"),
+        ][..],
+        &[
+            ("host", "hoopline.test"),
+            ("origin", "https://other.hostim.app"),
+        ][..],
+        &[("host", "hoopline.test"), ("origin", "null")][..],
+        &[("host", "hoopline.test")][..],
+        &[][..],
+    ] {
+        assert_eq!(
+            generate_with_headers(&pool, headers).await,
+            StatusCode::FORBIDDEN,
+            "{headers:?}"
+        );
+    }
+    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM slots")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(after, before);
+}
+
+#[tokio::test]
+async fn generate_accepts_same_origin_posts() {
+    let pool = test_pool().await;
+    for headers in [
+        &[("sec-fetch-site", "same-origin")][..],
+        // Older browsers without Fetch Metadata: Origin must match Host.
+        &[
+            ("host", "hoopline.test"),
+            ("origin", "https://hoopline.test"),
+        ][..],
+        &[
+            ("host", "localhost:5050"),
+            ("origin", "http://localhost:5050"),
+        ][..],
+    ] {
+        assert_eq!(
+            generate_with_headers(&pool, headers).await,
+            StatusCode::OK,
+            "{headers:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn generate_button_is_on_the_schedule_page_not_the_overview() {
+    let pool = test_pool().await;
+    let app = app_with_pool(pool);
+    let get = |uri: &'static str| {
+        Request::builder()
+            .uri(uri)
+            .header(header::COOKIE, "user_id=1; admin_session=test-session")
+            .body(Body::empty())
+            .unwrap()
+    };
+    let overview = response_body_string(app.clone().oneshot(get("/slots")).await.unwrap()).await;
+    assert!(overview.contains("Admin mode"), "{overview}");
+    assert!(!overview.contains("/admin/slots/generate"), "{overview}");
+    assert!(!overview.contains("Generate open games"), "{overview}");
+    let fragment =
+        response_body_string(app.clone().oneshot(get("/slots/fragment")).await.unwrap()).await;
+    assert!(!fragment.contains("/admin/slots/generate"), "{fragment}");
+    let schedule = response_body_string(app.oneshot(get("/admin/schedule")).await.unwrap()).await;
+    assert!(
+        schedule.contains("action=\"/admin/slots/generate#generation-result\" method=\"post\""),
+        "{schedule}"
+    );
+    assert!(
+        schedule.contains("name=\"user_id\" value=\"1\""),
+        "{schedule}"
+    );
 }
 
 #[tokio::test]
@@ -1881,9 +2021,10 @@ async fn post_admin_generate_slots_creates_future_slots() {
             Request::builder()
                 .method("POST")
                 .uri("/admin/slots/generate")
+                .header("sec-fetch-site", "same-origin")
                 .header(header::COOKIE, "user_id=1; admin_session=test-session")
-                .header("x-hoopline-user", "1")
-                .body(Body::empty())
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from("user_id=1"))
                 .unwrap(),
         )
         .await
@@ -1891,7 +2032,10 @@ async fn post_admin_generate_slots_creates_future_slots() {
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = response_body_string(response).await;
-    assert!(body.contains("id=\"slots-content\""));
+    // A normal form post returns the schedule page with the report.
+    assert!(body.contains("id=\"schedule-title\""), "{body}");
+    assert!(body.contains("id=\"generation-result\""), "{body}");
+    assert!(body.contains("Created "), "{body}");
 
     let after_count: i64 = sqlx::query("SELECT COUNT(*) as count FROM slots")
         .fetch_one(&pool)
@@ -2401,7 +2545,10 @@ async fn stale_displayed_identity_cannot_change_bookings_or_generate_slots() {
                     .uri(uri)
                     .header(header::COOKIE, cookie)
                     .header("x-hoopline-user", displayed_id)
-                    .body(Body::empty())
+                    .header("sec-fetch-site", "same-origin")
+                    // A plain form post sends the displayed ID as a field.
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(format!("user_id={displayed_id}")))
                     .unwrap(),
             )
             .await
@@ -2446,13 +2593,17 @@ async fn missing_or_invalid_displayed_identity_cannot_modify_bookings() {
             let mut request = Request::builder()
                 .method("POST")
                 .uri(uri)
-                .header(header::COOKIE, cookie);
+                .header(header::COOKIE, cookie)
+                .header("sec-fetch-site", "same-origin")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+            let mut body = String::new();
             if let Some(id) = displayed {
                 request = request.header("x-hoopline-user", id);
+                body = format!("user_id={id}");
             }
             let response = app
                 .clone()
-                .oneshot(request.body(Body::empty()).unwrap())
+                .oneshot(request.body(Body::from(body)).unwrap())
                 .await
                 .unwrap();
             assert_eq!(response.status(), StatusCode::CONFLICT);

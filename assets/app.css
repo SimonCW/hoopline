@@ -100,9 +100,14 @@ input[type="checkbox"] { width: auto; min-height: auto; }
 .roster-list li { padding: .5rem .25rem; border-bottom: 1px solid #e5ebe7; overflow-wrap: anywhere; }
 .roster-list li::marker { color: var(--muted); font-size: .85rem; }
 .member-name { overflow-wrap: anywhere; }
-.roster-list form { display: inline-block; margin: .2rem; }
+.roster-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .25rem .5rem; }
+.roster-row .member-name { flex: 1 1 8rem; min-width: 0; }
+.roster-list form { display: block; margin: 0; }
 .current-player { background: #e5f2eb; font-weight: 700; color: #104e36; border-radius: .3rem; }
-.admin-actions { display: flex; flex-wrap: wrap; }
+.admin-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .25rem; margin-left: auto; }
+/* A quiet text button for removals. It keeps a 44 px touch target and the focus ring. */
+.btn-danger-text { min-width: 44px; border-color: transparent; background: transparent; color: #a3271d; font-weight: 600; text-decoration: underline; text-underline-offset: .2em; }
+.btn-danger-text:hover { background: #fff0ef; }
 .muted { color: var(--muted); font-size: .85rem; }
 .roster .muted { margin-top: .5rem; }
 .admin-tools { border-top: 1px solid #e1e8e3; }
@@ -197,6 +202,7 @@ body { min-height: 100vh; }
 :root[data-theme="dark"] .btn-primary { background: #79d6b7; border-color: #79d6b7; color: #102922; }
 :root[data-theme="dark"] .btn:hover { filter: brightness(1.15); }
 :root[data-theme="dark"] .btn:disabled { background: #38494a; color: #b8cac4; }
+:root[data-theme="dark"] .btn-danger-text { border-color: transparent; background: transparent; color: #ffb4a8; }
 :root[data-theme="dark"] .booking-status:not(.is-booked) { color: #182526; }
 :root[data-theme="dark"] .availability strong { color: #f2f7f4; }
 :root[data-theme="dark"] :is(.roster, .admin-tools, .roster-list li) { border-color: #485c5c; }

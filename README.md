@@ -72,13 +72,19 @@ Press `q` in Bacon to stop it.
   Bird, and New York at 20. Unlocks are permanent.
 - A game counts if the member is on the player list at tip-off and did not
   cancel their booking for it on the same Berlin calendar date. Hoopline
-  counts bookings, not attendance. For older games, Hoopline uses the retained
-  roster and activity log. It cannot reconstruct unlogged admin edits.
+  counts bookings, not attendance. Theme credit uses the roster at tip-off.
+  Admin activity rows do not change it: before an admin changes the roster of a
+  started game, Hoopline saves the credit for that game. For games that started before
+  theme awards existed, Hoopline uses the retained roster and activity log. It
+  cannot undo admin edits made to those games after tip-off.
 - Hoopline records each unlock in the activity log. A notice appears the next
   time the member opens the booking overview. Dismissal applies to that browser.
 - A member cancellation automatically promotes the first waitlist member. When
   configured, registered devices can receive a best-effort promotion alert.
-  Admin actions do not send alerts. Check the roster for the current booking.
+  An admin removal of a player and a manual admin promotion also queue this
+  alert for the promoted member. Other admin actions (add, reorder, game edit,
+  and cleared bookings) do not send alerts. Check the roster for the current
+  booking.
 - New games open every Sunday at 19:00 Berlin time for the week starting eight days later. For example, Sunday 8 November opens 16–22 November. Renewal runs every minute. Admins can change the shared Sunday release time.
 - New schedule times use `Europe/Berlin`, including daylight-saving changes. Dates show local times without a time-zone label.
 - Existing slots retain their stored instant and bookings after migration. Review legacy slot times separately; they are not silently moved. Generation does not create a duplicate for the same venue and local date.
@@ -139,9 +145,9 @@ to another device, but does not prevent impersonation.
 
 - Every member can open **Admin UI** and enter the shared admin password. A successful login adds `| Admin` to the selected name and opens admin mode. **Leave Admin** returns to member view and ends the admin session without changing bookings. The session also ends on logout or name change and expires after 12 hours.
 - The existing database admin flag does not grant access. Member name selection is still not authenticated. Admin actions require the separate admin session. Five failed password attempts temporarily block admin login for that member for 15 minutes. This limit does not prevent guessing across member names; use a strong password and external rate limiting.
-- Admins can add or remove members and reorder the waitlist. Removing a player promotes the first waiting member. Adding a player ahead of the waitlist is an explicit override. These roster controls also work for games that already started.
+- Admins can add or remove members and reorder the waitlist. Removing a player promotes the first waiting member. Adding a player ahead of the waitlist is an explicit override. These roster controls also work for games that already started. The activity log records each admin roster change and game edit with the admin as actor.
 - **Edit this game** changes one occurrence. When bookings exist, the admin must choose whether to keep or clear them. Clearing removes players and waitlist members without notifications.
-- **Edit recurring schedule** changes defaults for newly generated games only. Existing games and bookings stay unchanged. Pausing a schedule does not remove published games. Previously opened games remain available when the release time changes.
+- **Edit recurring schedule** changes defaults for newly generated games only. Existing games and bookings stay unchanged. Pausing a schedule does not remove published games. Previously opened games remain available when the release time changes. The schedule page also has **Generate open games**. It creates released games at once, instead of at the next one-minute renewal, and reports skipped games (invalid local time or a duplicate time and venue). It is a normal form post that sends the displayed member ID as a form field. That field is a stale-page check, not a CSRF token. `SameSite=Lax` cookies do not stop other apps on the same site (for example, other `*.hostim.app` apps), so the app accepts this post only when the browser marks it `Sec-Fetch-Site: same-origin`. Without that header, the `Origin` header must match the request host or `APP_ORIGIN`. Other requests receive HTTP 403.
 
 ### Activity log
 
@@ -157,14 +163,44 @@ The app records successful member booking changes:
 - `booking.cancelled`: a member leaves either list.
 - `booking.promoted`: a cancellation moves the first waiter to the player list.
 
-Admin operations, including their automatic promotions, do not create entries.
+The app also records successful admin changes. The actor is the admin:
+
+- `admin.added`: an admin adds a member to a list. The snapshot shows the new
+  booking.
+- `admin.removed`: an admin removes a member from a list. The snapshot shows
+  the booking before the removal. When **Edit this game** clears bookings,
+  there is one row per removed member, and `details` also has
+  `"reason": "game_edit_clear"`.
+- `admin.moved`: an admin moves a waiter up or down. The snapshot shows the
+  booking after the swap. `details` also has `from_position` and
+  `to_position`. The other waiter in the swap gets no row.
+- `admin.promoted`: an admin promotes a waiter by hand. The snapshot shows the
+  booking before the promotion.
+- `admin.auto_promoted`: an admin removal of a player moves the first waiter to
+  the player list. The snapshot shows the booking before the promotion.
+  `caused_by_activity_id` is the ID of the `admin.removed` row.
+- `admin.game_edited`: an admin changes the time, venue, or map link of one
+  game. A game has no single member subject, so the subject is the admin, and
+  the game fields show the new values. `details` has `old_starts_at`,
+  `new_starts_at`, `old_venue`, `new_venue`, `old_map_url`, `new_map_url`, and
+  `bookings`. `bookings` is `"keep"`, `"clear"`, or `null` when no choice was
+  needed, for example for a map-link-only change. An edit that changes nothing
+  creates no row.
+
+Theme awards and the late-cancellation query below read only `booking.*`
+kinds. Admin removals therefore do not count as member cancellations, and admin
+promotions do not count as late promotions.
+
 Selecting a name, logging out, page views, rejected requests, and preview data
-do not create entries. There is no history before this migration. This is
-activity history, not a complete record from which to rebuild the roster.
+do not create entries. Recurring schedule and release-time changes do not
+create entries. There is no history before this migration, and no admin
+history before admin actions were logged. This is activity history, not a
+complete record from which to rebuild the roster.
 
 Each row has an increasing ID, an action kind, an actor, and a subject.
-The actor is the member who caused the action. The subject is the member whose
-booking changed. For automatic promotion, these are different members.
+The actor is the member who caused the action. For admin kinds, the actor is
+the admin who has the admin session. The subject is the member whose booking
+changed. For automatic promotion, these are different members.
 Names, game time, and venue are snapshots. Later edits do not change them.
 Deleting a member or game clears its foreign-key references, but keeps the
 snapshots. This prevents new records with reused IDs from inheriting old history.
@@ -181,7 +217,7 @@ daylight-saving changes. The game fields are nullable for future actions that
 do not concern a game. Indexes support searches by member, game, and action kind.
 
 `details` is a JSON object. The separate `schema_version` column identifies its
-format; the current version is 1. For booking actions, `details` has:
+format; the current version is 1. For booking and admin roster actions, `details` has:
 
 - `booking_id` and `booked_at`: the source booking ID and its creation time.
   The creation time uses SQLite's UTC `YYYY-MM-DD HH:MM:SS` format.
@@ -192,7 +228,8 @@ format; the current version is 1. For booking actions, `details` has:
   bookings and their IDs, but cannot recover events from before the migration.
 - `list`: `players` or `waitlist`.
 - `position`: the position when the action was recorded.
-- `caused_by_activity_id`: the cancellation event ID for an automatic promotion.
+- `caused_by_activity_id`: the cancellation or removal event ID for an
+  automatic promotion.
 
 Signup snapshots show the new booking. Cancellation and promotion snapshots show
 the booking before the change. A promotion always changes `waitlist` to `players`.
@@ -204,6 +241,7 @@ Keep database access restricted: the log contains member names and booking histo
 For example, this query counts player cancellations on game day within two hours
 before the start. It excludes waitlist departures and cancellations after start:
 
+<!-- readme-query: late-cancellations -->
 ```sql
 SELECT subject_user_id, COUNT(*) AS late_cancellations
 FROM activity_log
@@ -219,6 +257,20 @@ GROUP BY subject_user_id;
 For a fair ranking, also include members with zero cancellations. Define a
 minimum number of games and a reporting period. Admin removals are not member
 cancellations. Keep those rules in the future feature, not in the stored events.
+
+This query lists all removals of one member, with the actor. Bind the member ID
+to `?`. A row where the actor is the member is their own cancellation:
+
+<!-- readme-query: member-removals -->
+```sql
+SELECT occurred_at, kind, actor_user_id, actor_name, slot_starts_at, venue,
+       json_extract(details, '$.list') AS list,
+       json_extract(details, '$.reason') AS reason
+FROM activity_log
+WHERE subject_user_id = ?
+  AND kind IN ('booking.cancelled', 'admin.removed')
+ORDER BY id;
+```
 
 ### Checks
 

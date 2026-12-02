@@ -14,6 +14,7 @@ pub mod scheduling;
 mod themes;
 
 use crate::{
+    activity::BookingsChoice,
     db::{
         CancelOutcome, MoveDirection, PromoteOutcome, RosterList, SignupOutcome, admin_add_member,
         admin_move_waiter, cancel_booking_checked, cancel_booking_for_slot, create_upcoming_slots,
@@ -53,7 +54,6 @@ struct SlotsTemplate {
     current_user_is_admin: bool,
     admin_mode: bool,
     push_state: &'static str,
-    generation_feedback: String,
     users: Vec<UserIdentity>,
     weeks: Vec<SlotWeek>,
 }
@@ -74,7 +74,6 @@ struct SlotsContentTemplate {
     current_user_is_admin: bool,
     admin_mode: bool,
     push_state: &'static str,
-    generation_feedback: String,
     users: Vec<UserIdentity>,
     weeks: Vec<SlotWeek>,
 }
@@ -268,7 +267,7 @@ fn app_with_push_config(pool: SqlitePool, push_config: push::Config, brand: Bran
             "/admin/slots/{slot_id}/promote/{user_id}",
             post(admin_promote_waitlist_user),
         )
-        .route("/admin/slots/generate", post(admin_generate_slots))
+        .route("/admin/slots/generate", post(admin_schedule::generate))
         .route("/users", get(users_fragment))
         .route("/users/select", post(select_user))
         .route("/users/logout", post(logout))
@@ -324,7 +323,7 @@ async fn admin_edit_game_page(
 async fn admin_edit_game(
     State(pool): State<SqlitePool>,
     Path(slot_id): Path<i64>,
-    _admin: AdminIdentity,
+    admin: AdminIdentity,
     headers: HeaderMap,
     Form(form): Form<GameEditForm>,
 ) -> Result<Response, AppError> {
@@ -340,23 +339,24 @@ async fn admin_edit_game(
     if venue.is_empty() || venue.chars().count() > 120 {
         return Err(AppError::BadRequest(Problem::BadVenue));
     }
-    let clear_bookings = match form.bookings.as_deref() {
+    let bookings = match form.bookings.as_deref() {
         None => None,
-        Some("keep") => Some(false),
-        Some("clear") => Some(true),
+        Some("keep") => Some(BookingsChoice::Keep),
+        Some("clear") => Some(BookingsChoice::Clear),
         Some(_) => {
             return Err(AppError::BadRequest(Problem::ChooseBookingAction));
         }
     };
     db::edit_game(
         &pool,
+        admin.admin_id(),
         &db::GameEdit {
             slot_id,
             revision: form.revision,
             datetime,
             venue: venue.into(),
             map_url: validate_map_url(form.map_url.as_deref())?,
-            clear_bookings,
+            bookings,
         },
     )
     .await?;
@@ -393,7 +393,6 @@ async fn index(
         push_state: push::device_state(&pool, &push_config, &headers, current_user_id)
             .await
             .unwrap_or("unavailable"),
-        generation_feedback: String::new(),
         users: if current_user_is_admin {
             list_users(&pool).await?
         } else {
@@ -442,7 +441,6 @@ async fn slots_fragment(
         push_state: push::device_state(&pool, &push_config, &headers, current_user_id)
             .await
             .unwrap_or("unavailable"),
-        generation_feedback: String::new(),
         users: if current_user_is_admin {
             list_users(&pool).await?
         } else {
@@ -584,7 +582,15 @@ async fn admin_remove_slot_user(
     current_user: AdminIdentity,
     Form(form): Form<RevisionForm>,
 ) -> Result<Html<String>, AppError> {
-    match cancel_booking_checked(&pool, slot_id, user_id, Some(form.revision)).await? {
+    match cancel_booking_checked(
+        &pool,
+        current_user.admin_id(),
+        slot_id,
+        user_id,
+        Some(form.revision),
+    )
+    .await?
+    {
         CancelOutcome::Cancelled => {}
         CancelOutcome::NotSignedUp => {
             return Err(AppError::BadRequest(Problem::MemberNotSignedUp));
@@ -620,7 +626,15 @@ async fn admin_promote_waitlist_user(
     current_user: AdminIdentity,
     Form(form): Form<RevisionForm>,
 ) -> Result<Html<String>, AppError> {
-    match promote_waitlist_checked(&pool, slot_id, user_id, Some(form.revision)).await? {
+    match promote_waitlist_checked(
+        &pool,
+        current_user.admin_id(),
+        slot_id,
+        user_id,
+        Some(form.revision),
+    )
+    .await?
+    {
         PromoteOutcome::Promoted => {}
         PromoteOutcome::NotWaitlisted => {
             return Err(AppError::BadRequest(Problem::TargetNotWaiting));
@@ -649,34 +663,6 @@ async fn admin_promote_waitlist_user(
     Ok(Html(template.render()?))
 }
 
-async fn admin_generate_slots(
-    State(pool): State<SqlitePool>,
-    lang: Language,
-    current_user: AdminIdentity,
-) -> Result<Html<String>, AppError> {
-    let report = db::create_upcoming_slots_report(&pool, clock::now()).await?;
-    let template = SlotsContentTemplate {
-        identity_refresh_html: String::new(),
-        current_user_id: Some(current_user.id()),
-        current_user_is_admin: true,
-        admin_mode: true,
-        generation_feedback: std::iter::once(lang.locale.games_created(report.created))
-            .chain(
-                report
-                    .warnings
-                    .iter()
-                    .map(|warning| warning.message(lang.locale)),
-            )
-            .collect::<Vec<_>>()
-            .join(" "),
-        lang,
-        push_state: "unavailable",
-        users: list_users(&pool).await?,
-        weeks: group_slots(list_slots(&pool).await?),
-    };
-    Ok(Html(template.render()?))
-}
-
 async fn admin_add_slot_user(
     State(pool): State<SqlitePool>,
     lang: Language,
@@ -684,7 +670,15 @@ async fn admin_add_slot_user(
     current_user: AdminIdentity,
     Form(form): Form<AdminAddForm>,
 ) -> Result<Html<String>, AppError> {
-    admin_add_member(&pool, slot_id, form.user_id, form.revision, form.list).await?;
+    admin_add_member(
+        &pool,
+        current_user.admin_id(),
+        slot_id,
+        form.user_id,
+        form.revision,
+        form.list,
+    )
+    .await?;
     let feedback = lang.text.member_added;
     render_admin_card(&pool, slot_id, current_user.id(), lang, feedback).await
 }
@@ -696,7 +690,15 @@ async fn admin_move_slot_user(
     current_user: AdminIdentity,
     Form(form): Form<AdminMoveForm>,
 ) -> Result<Html<String>, AppError> {
-    admin_move_waiter(&pool, slot_id, user_id, form.revision, form.direction).await?;
+    admin_move_waiter(
+        &pool,
+        current_user.admin_id(),
+        slot_id,
+        user_id,
+        form.revision,
+        form.direction,
+    )
+    .await?;
     let feedback = lang.text.waitlist_updated;
     render_admin_card(&pool, slot_id, current_user.id(), lang, feedback).await
 }

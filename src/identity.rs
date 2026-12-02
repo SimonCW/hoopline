@@ -56,6 +56,10 @@ impl AdminIdentity {
     pub(crate) fn id(&self) -> i64 {
         self.0.id()
     }
+
+    pub(crate) fn admin_id(&self) -> crate::db::AdminId {
+        crate::db::AdminId(self.id())
+    }
 }
 
 impl FromRequestParts<SqlitePool> for AdminIdentity {

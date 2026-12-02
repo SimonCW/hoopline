@@ -198,6 +198,20 @@ impl Locale {
         }
     }
 
+    pub(crate) fn remove_member(self, name: &str) -> String {
+        match self {
+            Self::En => format!("Remove {name}"),
+            Self::De => format!("{name} entfernen"),
+        }
+    }
+
+    pub(crate) fn promote_member(self, name: &str) -> String {
+        match self {
+            Self::En => format!("Promote {name} to the player list"),
+            Self::De => format!("{name} auf die Spielerliste nachrücken lassen"),
+        }
+    }
+
     pub(crate) fn admin_login_help(self, name: &str) -> String {
         match self {
             Self::En => format!("Enter the admin password to open the admin UI as {name}."),
@@ -433,6 +447,7 @@ copybook! {
     admin_mode: "Admin mode", "Admin-Modus";
     edit_schedule: "Edit recurring schedule", "Spielplan bearbeiten";
     generate_games: "Generate open games", "Freigegebene Spiele erstellen";
+    generate_games_help: "Hoopline creates released games every minute. Use this button to create them now and to see which games were skipped.", "Hoopline erstellt freigegebene Spiele jede Minute. Mit dieser Schaltfläche erstellst du sie sofort und siehst, welche Spiele übersprungen wurden.";
     no_games: "No upcoming slots", "Keine anstehenden Spiele";
     no_games_help: "Please check again soon. New games open on Sunday evening.", "Schau bald wieder vorbei. Neue Spiele werden am Sonntagabend freigegeben.";
     enable_alerts: "Notify me if I move up", "Benachrichtige mich, wenn ich nachrücke";
@@ -453,6 +468,12 @@ copybook! {
     add_a_member: "Add a member", "Mitglied hinzufügen";
     member: "Member", "Mitglied";
     select_member: "Select a member", "Mitglied auswählen";
+    admin_search_placeholder: "Type a member name", "Namen eingeben";
+    admin_search_none: "No matching members.", "Keine passenden Mitglieder.";
+    admin_search_one: "1 matching member.", "1 passendes Mitglied.";
+    admin_search_many: "{count} matching members.", "{count} passende Mitglieder.";
+    admin_search_selected: "{name} selected. Choose the list, then Add member.", "{name} ausgewählt. Wähle die Liste und dann „Mitglied hinzufügen“.";
+    admin_search_required: "Select a member from the suggestions.", "Wähle ein Mitglied aus den Vorschlägen.";
     list: "List", "Liste";
     override_waitlist: "Adding a player overrides the waitlist order.", "Wenn du jemanden zur Spielerliste hinzufügst, umgehst du die Reihenfolge der Warteliste.";
     auto_promote_admin: "A waitlisted member moves up automatically when a player is removed.", "Wenn du jemanden von der Spielerliste entfernst, rückt automatisch ein Mitglied von der Warteliste nach.";
@@ -542,4 +563,23 @@ copybook! {
     alerts_help: "Get an alert if you move up. Check your booking here if no alert arrives.", "Lass dich benachrichtigen, wenn du nachrückst. Prüfe deine Anmeldung hier, wenn keine Benachrichtigung ankommt.";
     setting_up_alerts: "Setting up alerts…", "Benachrichtigungen werden eingerichtet …";
     alerts_setup_failed: "Alerts could not be enabled. Try again.", "Benachrichtigungen konnten nicht aktiviert werden. Versuche es erneut.";
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Locale;
+
+    #[test]
+    fn admin_roster_labels_name_the_member_in_both_languages() {
+        assert_eq!(Locale::En.remove_member("Ana"), "Remove Ana");
+        assert_eq!(Locale::De.remove_member("Ana"), "Ana entfernen");
+        assert_eq!(
+            Locale::En.promote_member("Ana"),
+            "Promote Ana to the player list"
+        );
+        assert_eq!(
+            Locale::De.promote_member("Ana"),
+            "Ana auf die Spielerliste nachrücken lassen"
+        );
+    }
 }
