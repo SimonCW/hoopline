@@ -1028,3 +1028,59 @@ async fn activity_failure_rolls_back_a_game_edit() {
     assert_eq!(slot.player_ids(), vec![1]);
     assert_eq!(count(&pool).await, 1);
 }
+
+#[tokio::test]
+async fn documented_removal_query_lists_member_and_admin_removals_with_the_actor() {
+    let readme = include_str!("../../README.md");
+    let query = readme
+        .split("```sql\n")
+        .nth(2)
+        .unwrap()
+        .split("```")
+        .next()
+        .unwrap();
+    let pool = fixture().await;
+    sqlx::query("UPDATE slots SET max_waitlist = 2")
+        .execute(&pool)
+        .await
+        .unwrap();
+    db::signup_for_slot(&pool, 1, 1).await.unwrap();
+    db::cancel_booking_for_slot(&pool, 1, 1).await.unwrap();
+    db::signup_for_slot(&pool, 1, 1).await.unwrap();
+    db::signup_for_slot(&pool, 1, 2).await.unwrap();
+    db::cancel_booking_checked(&pool, ADMIN, 1, 1, None)
+        .await
+        .unwrap();
+    let rows: Vec<(String, String, String, Option<String>)> = sqlx::query(query)
+        .bind(1)
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row.get("kind"),
+                row.get("actor_name"),
+                row.get("list"),
+                row.get("reason"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (
+                "booking.cancelled".into(),
+                "Alex".into(),
+                "players".into(),
+                None
+            ),
+            (
+                "admin.removed".into(),
+                "Admin".into(),
+                "players".into(),
+                None
+            ),
+        ]
+    );
+}
