@@ -2,7 +2,9 @@ use std::{str::FromStr, time::Duration};
 
 use chrono::{DateTime, Datelike, Days, NaiveDate, NaiveTime, SecondsFormat, TimeZone, Utc};
 use chrono_tz::Europe::Berlin;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow};
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow, SqliteSynchronous,
+};
 use sqlx::{Row, SqlitePool};
 
 use crate::{
@@ -274,7 +276,11 @@ pub async fn init_pool(database_url: &str) -> Result<SqlitePool, sqlx::Error> {
         .foreign_keys(true)
         .busy_timeout(Duration::from_secs(5));
     if database_url != "sqlite::memory:" {
-        connect_options = connect_options.create_if_missing(true);
+        // WAL lets readers continue while a booking transaction writes.
+        connect_options = connect_options
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal);
     }
 
     let mut pool_options = SqlitePoolOptions::new().max_connections(max_connections);
@@ -1572,6 +1578,33 @@ mod tests {
         .unwrap();
         assert_ne!(other_counts, [] as [i64; 0]);
         assert!(other_counts.iter().all(|count| (3..=7).contains(count)));
+    }
+
+    #[tokio::test]
+    async fn file_database_uses_wal_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}", dir.path().join("wal.db").display());
+        let pool = init_pool(&url).await.unwrap();
+        let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(mode, "wal");
+        let synchronous: i64 = sqlx::query_scalar("PRAGMA synchronous")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(synchronous, 1, "NORMAL");
+    }
+
+    #[tokio::test]
+    async fn memory_database_keeps_memory_journal() {
+        let pool = init_pool("sqlite::memory:").await.unwrap();
+        let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(mode, "memory");
     }
 
     #[tokio::test]
