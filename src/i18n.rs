@@ -3,7 +3,7 @@
 use std::{convert::Infallible, future::ready};
 
 use axum::{
-    Form,
+    Extension, Form,
     extract::{FromRequestParts, OriginalUri, State},
     http::{HeaderMap, HeaderValue, Uri, header, request::Parts},
     response::Response,
@@ -432,9 +432,11 @@ pub(crate) struct LanguageForm {
 
 pub(crate) async fn change_language(
     State(pool): State<SqlitePool>,
+    Extension(push_config): Extension<push::Config>,
     headers: HeaderMap,
     Form(form): Form<LanguageForm>,
 ) -> Result<Response, AppError> {
+    crate::origin::check_form_post(&headers, &push_config)?;
     push::update_language(&pool, &headers, form.locale).await?;
     let mut response = identity_redirect(&headers, page_path(&form.return_to).unwrap_or("/"));
     let secure = if crate::secure_cookies() {

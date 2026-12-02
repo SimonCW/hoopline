@@ -81,6 +81,7 @@ async fn language_form_redirects_only_to_safe_app_pages() {
             .clone()
             .oneshot(
                 Request::post("/language")
+                    .header("sec-fetch-site", "same-origin")
                     .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                     .body(Body::from(form))
                     .unwrap(),
@@ -2869,6 +2870,8 @@ async fn cross_site_plain_posts_are_rejected_without_changes() {
             ("/users/select", "", "new_user_name=Mallory"),
             ("/users/logout", "user_id=2", ""),
             ("/admin/logout", admin, ""),
+            ("/admin/login", "user_id=1", "user_id=1&password=wrong"),
+            ("/language", "user_id=2", "locale=de&return_to=%2Fslots"),
         ] {
             let response = app
                 .clone()
@@ -2893,6 +2896,12 @@ async fn cross_site_plain_posts_are_rejected_without_changes() {
         .await
         .unwrap();
     assert_eq!(sessions, 1);
+    // The cross-site login attempts did not count toward the member lockout.
+    let failures: i64 = sqlx::query_scalar("SELECT count(*) FROM admin_login_failures")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(failures, 0);
 }
 
 #[tokio::test]

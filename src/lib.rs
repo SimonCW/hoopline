@@ -1007,10 +1007,13 @@ async fn admin_login_form(
 
 async fn admin_login(
     State(pool): State<SqlitePool>,
+    Extension(push_config): Extension<push::Config>,
     lang: Language,
     headers: HeaderMap,
     Form(form): Form<AdminLoginForm>,
 ) -> Result<Response, AppError> {
+    // Without this check, a same-site page could post wrong passwords and lock out an admin.
+    origin::check_form_post(&headers, &push_config)?;
     let user = current_user_from_headers(&pool, &headers)
         .await?
         .ok_or(AppError::IdentityChanged)?;
