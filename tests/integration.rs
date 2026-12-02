@@ -1856,8 +1856,8 @@ async fn post_admin_generate_slots_rejects_non_admin() {
                 .method("POST")
                 .uri("/admin/slots/generate")
                 .header(header::COOKIE, "user_id=2")
-                .header("x-hoopline-user", "2")
-                .body(Body::empty())
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from("user_id=2"))
                 .unwrap(),
         )
         .await
@@ -2463,7 +2463,9 @@ async fn stale_displayed_identity_cannot_change_bookings_or_generate_slots() {
                     .uri(uri)
                     .header(header::COOKIE, cookie)
                     .header("x-hoopline-user", displayed_id)
-                    .body(Body::empty())
+                    // A plain form post sends the displayed ID as a field.
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(format!("user_id={displayed_id}")))
                     .unwrap(),
             )
             .await
@@ -2508,13 +2510,16 @@ async fn missing_or_invalid_displayed_identity_cannot_modify_bookings() {
             let mut request = Request::builder()
                 .method("POST")
                 .uri(uri)
-                .header(header::COOKIE, cookie);
+                .header(header::COOKIE, cookie)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+            let mut body = String::new();
             if let Some(id) = displayed {
                 request = request.header("x-hoopline-user", id);
+                body = format!("user_id={id}");
             }
             let response = app
                 .clone()
-                .oneshot(request.body(Body::empty()).unwrap())
+                .oneshot(request.body(Body::from(body)).unwrap())
                 .await
                 .unwrap();
             assert_eq!(response.status(), StatusCode::CONFLICT);

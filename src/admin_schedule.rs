@@ -3,7 +3,6 @@
 use askama::Template;
 use axum::{
     Form,
-    body::Bytes,
     extract::{Path, State},
     http::HeaderMap,
     response::{Html, Response},
@@ -59,6 +58,12 @@ pub(crate) struct ScheduleForm {
     revision: Option<i64>,
 }
 
+/// The displayed member ID. A string, so a missing or invalid value is a 409, not a 422.
+#[derive(Deserialize)]
+pub(crate) struct GenerateForm {
+    user_id: Option<String>,
+}
+
 #[derive(Deserialize)]
 pub(crate) struct ReleaseForm {
     sunday_release_time: String,
@@ -90,12 +95,10 @@ pub(crate) async fn generate(
     State(pool): State<SqlitePool>,
     lang: Language,
     headers: HeaderMap,
-    body: Bytes,
+    Form(form): Form<GenerateForm>,
 ) -> Result<Html<String>, AppError> {
     let user = admin_user(&pool, &headers).await?;
-    let displayed = url::form_urlencoded::parse(&body)
-        .find(|(key, _)| key == "user_id")
-        .and_then(|(_, value)| value.parse::<i64>().ok());
+    let displayed = form.user_id.and_then(|value| value.parse::<i64>().ok());
     if displayed != Some(user.id) {
         return Err(AppError::IdentityChanged);
     }
