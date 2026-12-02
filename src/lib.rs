@@ -1,5 +1,6 @@
 mod activity;
 mod admin_schedule;
+mod assets;
 mod brand;
 mod clock;
 pub mod db;
@@ -327,14 +328,7 @@ fn app_with_push_config(pool: SqlitePool, push_config: push::Config, brand: Bran
         ))
         .layer(axum::middleware::from_fn(error::localize_response))
         .layer(Extension(brand))
-        .layer(axum::middleware::map_response(
-            |mut response: Response| async move {
-                response
-                    .headers_mut()
-                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-                response
-            },
-        ))
+        .layer(axum::middleware::from_fn(assets::set_cache_control))
         .layer(TraceLayer::new_for_http())
 }
 

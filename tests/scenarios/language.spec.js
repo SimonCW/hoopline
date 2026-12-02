@@ -85,7 +85,7 @@ test.describe('language picker without JavaScript', () => {
 });
 
 test('the language form still works when app.js fails to load', async ({ page }) => {
-  await page.route('**/assets/app.js', route => route.abort());
+  await page.route(/\/assets\/app\.js(\?|$)/, route => route.abort());
   await page.goto('/');
   await page.getByLabel(/^Language/).selectOption('de');
   await page.getByRole('button', { name: 'Apply language' }).click();

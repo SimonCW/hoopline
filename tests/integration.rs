@@ -142,7 +142,7 @@ async fn robots_discourages_indexing() {
 }
 
 #[tokio::test]
-async fn pwa_resources_are_local_and_not_cached() {
+async fn pwa_resources_are_local_with_expected_cache_rules() {
     let app = app_with_pool_and_brand(test_pool().await, Brand::Slomos);
     for (path, content_type) in [
         ("/manifest.webmanifest", "application/manifest+json"),
@@ -174,7 +174,16 @@ async fn pwa_resources_are_local_and_not_cached() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK, "{path}");
         assert_eq!(response.headers()[header::CONTENT_TYPE], content_type);
-        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let cache_control = match path {
+            "/manifest.webmanifest" | "/sw.js" => "no-store",
+            "/assets/pwa.js" => "public, max-age=31536000, immutable",
+            _ => "public, max-age=86400",
+        };
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            cache_control,
+            "{path}"
+        );
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         assert!(!bytes.is_empty(), "{path}");
         if content_type == "image/png" {

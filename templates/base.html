@@ -23,11 +23,11 @@
             if (['light', 'dark', ...earned.filter(Boolean)].includes(theme)) document.documentElement.dataset.theme = theme;
         } catch (_) { /* The default theme also works without storage. */ }
     </script>
-    <link href="/assets/app.css" rel="stylesheet">
-    <script defer src="/assets/htmx.min.js"></script>
-    <script defer src="/assets/app.js"></script>
-    <script defer src="/assets/name-search.js"></script>
-    <script defer src="/assets/pwa.js"></script>
+    <link href="/assets/app.css?v={{ crate::assets::version() }}" rel="stylesheet">
+    <script defer src="/assets/htmx.min.js?v={{ crate::assets::version() }}"></script>
+    <script defer src="/assets/app.js?v={{ crate::assets::version() }}"></script>
+    <script defer src="/assets/name-search.js?v={{ crate::assets::version() }}"></script>
+    <script defer src="/assets/pwa.js?v={{ crate::assets::version() }}"></script>
 </head>
 <body data-controls-failed="{{ lang.text.controls_failed }}"
     data-preparing-booking="{{ lang.text.preparing_booking }}"
