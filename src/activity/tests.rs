@@ -797,36 +797,6 @@ async fn admin_changes_before_tip_off_count_like_the_final_roster() {
     assert_eq!(progress(&pool).await, [(2, 1), (3, 1), (ADMIN, 1)]);
 }
 
-#[tokio::test]
-async fn admin_self_removal_on_game_day_is_not_a_member_cancellation() {
-    // Start a few seconds from now, so the action happens on the Berlin game day.
-    let start = Utc::now() + chrono::Duration::seconds(5);
-    let start_text = start.to_rfc3339();
-    let after_start = start + chrono::Duration::seconds(1);
-
-    let pool = theme_fixture(&start_text).await;
-    db::cancel_booking_checked(&pool, ADMIN, 1, ADMIN, None)
-        .await
-        .unwrap();
-    let revision = db::find_slot(&pool, 1).await.unwrap().unwrap().revision;
-    db::admin_add_member(&pool, ADMIN, 1, ADMIN, revision, db::RosterList::Players)
-        .await
-        .unwrap();
-    crate::themes::process_started_games(&pool, after_start)
-        .await
-        .unwrap();
-    assert!(progress(&pool).await.contains(&(ADMIN, 1)));
-
-    // The same steps by the member themselves are a game-day cancellation.
-    let pool = theme_fixture(&start_text).await;
-    db::cancel_booking_for_slot(&pool, 1, ADMIN).await.unwrap();
-    db::signup_for_slot(&pool, 1, ADMIN).await.unwrap();
-    crate::themes::process_started_games(&pool, after_start)
-        .await
-        .unwrap();
-    assert!(!progress(&pool).await.iter().any(|(user, _)| *user == ADMIN));
-}
-
 fn game_edit(revision: i64, datetime: &str, map_url: Option<&str>) -> db::GameEdit {
     db::GameEdit {
         slot_id: 1,

@@ -1498,6 +1498,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn admin_self_removal_on_game_day_is_not_a_member_cancellation() {
+        // The game starts at 20:00 Berlin time. The actions happen at 12:00 on the
+        // same Berlin day, far from midnight, with a fixed clock.
+        let start = Utc.with_ymd_and_hms(2099, 7, 1, 18, 0, 0).unwrap();
+        let action = Utc.with_ymd_and_hms(2099, 7, 1, 10, 0, 0).unwrap();
+        for (actor, keeps_credit) in [
+            (super::Actor::Admin(4), true),
+            (super::Actor::Member(4), false),
+        ] {
+            let pool = init_pool("sqlite::memory:").await.unwrap();
+            sqlx::raw_sql(
+                "INSERT INTO users (id, name) VALUES (1, 'Alex'), (4, 'Admin');
+                 INSERT INTO slots (id, datetime, venue, max_players, max_waitlist)
+                     VALUES (1, '2099-07-01T18:00:00Z', 'Court', 3, 3);
+                 INSERT INTO bookings (slot_id, user_id, position, is_waitlist, created_at)
+                     VALUES (1, 1, 1, 0, '2099-06-30T10:00:00Z'), (1, 4, 2, 0, '2099-06-30T10:00:00Z');",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let result = super::cancel_booking(&pool, 1, 4, None, actor, || action)
+                .await
+                .unwrap();
+            assert_eq!(result, super::CancelOutcome::Cancelled);
+            let result = super::signup_with_clock(&pool, 1, 4, None, || action)
+                .await
+                .unwrap();
+            assert_eq!(result.0, super::SignupOutcome::AddedPlayer);
+            crate::themes::process_started_games(&pool, start + chrono::Duration::seconds(1))
+                .await
+                .unwrap();
+            let progress: Vec<(i64, i64)> = sqlx::query_as(
+                "SELECT user_id, qualifying_games FROM theme_progress ORDER BY user_id",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            // An admin removal uses admin.removed. Only a member's own
+            // booking.cancelled on game day costs the credit.
+            let expected: &[(i64, i64)] = if keeps_credit {
+                &[(1, 1), (4, 1)]
+            } else {
+                &[(1, 1)]
+            };
+            assert_eq!(progress, expected, "{actor:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn member_promotion_enqueues_only_enabled_promoted_devices() {
         let pool = promotion_fixture().await;
         super::cancel_booking_for_slot(&pool, 1, 1).await.unwrap();
