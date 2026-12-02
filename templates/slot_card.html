@@ -8,7 +8,7 @@
             {% if slot.is_override %}<p class="muted">{{ lang.text.changed_game }}</p>{% endif %}
         </div>
         <div class="booking-state">
-            <p class="booking-status {% if slot.user_is_signed_up(current_user_id) %}is-booked{% endif %}" data-testid="booking-status">{{ lang.locale.booking_status(slot, current_user_id.as_ref()) }}</p>
+            <p class="booking-status status-{{ slot.status_kind(current_user_id) }}" data-testid="booking-status">{{ lang.locale.booking_status(slot, current_user_id.as_ref()) }}</p>
             {% if !admin_mode && !slot.has_started() && slot.user_is_waitlisted(current_user_id) %}
             <details class="waitlist-alerts" data-waitlist-alerts hidden>
                 <summary title="{{ lang.text.alert_off }}">
@@ -26,10 +26,7 @@
             {% endif %}
         </div>
     </div>
-    <div class="availability" aria-label="{{ lang.text.availability }}">
-        <span>{{ lang.locale.player_capacity(slot) }}</span>
-        <span>{{ lang.locale.waitlist_capacity(slot) }}</span>
-    </div>
+    <div class="capacity-bar{% if slot.players_full() %} is-full{% endif %}" aria-hidden="true"><span style="width: {{ slot.player_fill_percent() }}%"></span></div>
     <div class="slot-actions">
         {% if admin_mode %}
         <a class="btn btn-secondary" href="/admin/slots/{{ slot.id }}/edit">{{ lang.text.edit_game }}</a>
@@ -48,8 +45,6 @@
             <p class="muted" data-alert-hint hidden>{{ lang.text.alert_hint }}</p>
             {% endif %}
         </form>
-        {% else %}
-        <p>{{ lang.text.lists_full }}</p>
         {% endif %}
     </div>
     {% if !feedback.is_empty() %}

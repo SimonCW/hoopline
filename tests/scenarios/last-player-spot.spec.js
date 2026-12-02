@@ -53,8 +53,8 @@ test('two players contest the last spot, cancellation promotes the waiter, and r
   const handlers = actors.map(() => deferred());
 
   for (const [index, actor] of actors.entries()) {
-    await expect(actor.card.getByTestId('booking-status')).toHaveText('Not booked');
-    await expect(actor.card.locator('.availability')).toContainText('14/15');
+    await expect(actor.card.getByTestId('booking-status')).toHaveText('1 spot left');
+    await expect(actor.card.locator('.capacity-bar')).not.toHaveClass(/is-full/);
     await actor.card.locator('.roster > summary').click();
     await expect(actor.card.getByTestId('player-row')).toHaveCount(14);
     await actor.page.route(`**/slots/${scenarioSlotId}/signup`, async route => {
@@ -79,7 +79,7 @@ test('two players contest the last spot, cancellation promotes the waiter, and r
       await expect(actor.card).toHaveAttribute('aria-busy', 'true');
       await expect(actor.card.getByRole('button', { name: 'Sign Up', exact: true })).toBeDisabled();
       await expect(actor.page.getByLabel(/^Language/)).toBeDisabled();
-      await expect(actor.card.getByTestId('booking-status')).toHaveText('Not booked');
+      await expect(actor.card.getByTestId('booking-status')).toHaveText('1 spot left');
     }
     // Neither request reached the server before both browsers had submitted.
     expect(await app.query('SELECT COUNT(*) AS count FROM bookings WHERE slot_id = ?', [scenarioSlotId]))
@@ -126,7 +126,8 @@ test('two players contest the last spot, cancellation promotes the waiter, and r
 
   winner.page.once('dialog', dialog => dialog.accept());
   await winner.card.getByRole('button', { name: 'Cancel booking' }).click();
-  await expect(winner.card.getByTestId('booking-status')).toHaveText('Not booked');
+  await expect(winner.card.getByTestId('booking-status')).toHaveText('Full · waitlist 0/5');
+  await expect(winner.card.locator('.capacity-bar')).toHaveClass(/is-full/);
   await refresh(waiter, { focus: true });
   await expect(waiter.card.getByTestId('booking-status')).toHaveText('Confirmed 🏀');
   await expect(waiter.card.getByTestId('player-row').filter({ hasText: waiter.name })).toHaveClass('current-player');
@@ -145,7 +146,7 @@ test('two players contest the last spot, cancellation promotes the waiter, and r
   for (const actor of actors) {
     await actor.page.reload();
     await expect(actor.page.locator('.identity-name')).toHaveText(actor.name);
-    await expect(actor.card.getByTestId('booking-status')).toHaveText(actor === waiter ? 'Confirmed 🏀' : 'Not booked');
+    await expect(actor.card.getByTestId('booking-status')).toHaveText(actor === waiter ? 'Confirmed 🏀' : 'Full · waitlist 0/5');
     await actor.card.locator('.roster > summary').click();
     await expectRoster(actor, promoted);
   }

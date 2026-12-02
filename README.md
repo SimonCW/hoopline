@@ -66,6 +66,7 @@ Press `q` in Bacon to stop it.
 - Select a suggestion before continuing. The app submits the selected member ID, not the search text. Editing the text clears the selection. Existing names cannot sign in through the new-member form.
 - The app remembers your user ID for one year in an `HttpOnly`, `SameSite=Lax` cookie. Returning visitors go straight to the overview. Names and booking details are not stored in the cookie.
 - Use **Log out** at the top right if you selected the wrong name or use a shared device. This clears the cookie, not your bookings. Name selection is not authentication.
+- Each game card shows one status line: free spots ("10 spots left"), a full player list with waitlist room ("Full · waitlist 2/5"), both lists full, your confirmed booking, your waitlist position, or a started game. A thin bar shows how full the player list is; it changes style when the list is full.
 - Expand **Who's playing?** to see the player list and ordered waitlist.
 - Light and Dark are always available. Members earn Houston at 5 qualifying
   games, ALBA Berlin at 10, Chicago and Deutschland at 15, and Dirk, Larry

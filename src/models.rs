@@ -61,12 +61,23 @@ pub fn group_slots(slots: Vec<Slot>) -> Vec<SlotWeek> {
     weeks
 }
 
+/// The booking state of one game, as seen by one member.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum BookingStatus {
+    /// The member is on the waitlist at this 1-based position.
     Waiting(usize),
     Confirmed,
     Started,
-    Open,
+    /// The player list has free spots.
+    Open {
+        spots_left: usize,
+    },
+    /// The player list is full, but the waitlist has room.
+    WaitlistOpen {
+        waiting: usize,
+        max_waitlist: usize,
+    },
+    /// The player list and the waitlist are full.
     Full,
 }
 
@@ -127,11 +138,41 @@ impl Slot {
         }
         if self.has_started() {
             BookingStatus::Started
-        } else if self.can_accept_signup() {
-            BookingStatus::Open
+        } else if self.players.len() < self.max_players {
+            BookingStatus::Open {
+                spots_left: self.max_players - self.players.len(),
+            }
+        } else if self.waitlist.len() < self.max_waitlist {
+            BookingStatus::WaitlistOpen {
+                waiting: self.waitlist.len(),
+                max_waitlist: self.max_waitlist,
+            }
         } else {
             BookingStatus::Full
         }
+    }
+
+    /// Returns the CSS name of the status style: `booked`, `open`, `full` or `started`.
+    pub fn status_kind(&self, user_id: &Option<i64>) -> &'static str {
+        match self.booking_status(*user_id) {
+            BookingStatus::Waiting(_) | BookingStatus::Confirmed => "booked",
+            BookingStatus::Open { .. } => "open",
+            BookingStatus::WaitlistOpen { .. } | BookingStatus::Full => "full",
+            BookingStatus::Started => "started",
+        }
+    }
+
+    /// Returns true when the player list has no free spot.
+    pub fn players_full(&self) -> bool {
+        self.players.len() >= self.max_players
+    }
+
+    /// Returns the filled share of the player list in percent, from 0 to 100.
+    pub fn player_fill_percent(&self) -> usize {
+        if self.max_players == 0 {
+            return 100;
+        }
+        (self.players.len() * 100 / self.max_players).min(100)
     }
 
     pub fn week_key(&self) -> String {
@@ -205,7 +246,10 @@ mod tests {
         slot.max_players = 2;
         assert!(slot.can_accept_signup());
         assert!(slot.can_promote_from_waitlist());
-        assert_eq!(slot.booking_status(Some(3)), BookingStatus::Open);
+        assert_eq!(
+            slot.booking_status(Some(3)),
+            BookingStatus::Open { spots_left: 1 }
+        );
     }
 
     #[test]

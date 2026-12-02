@@ -2148,8 +2148,8 @@ async fn rendered_capacity_status_and_cancellation_match_database() {
         .await
         .unwrap();
     let body = response_body_string(response).await;
-    assert!(body.contains("6/6"));
-    assert!(body.contains("1/1"));
+    assert!(body.contains("capacity-bar is-full"));
+    assert!(body.contains("width: 100%"));
     assert!(body.contains("Booking saved. Waitlist #1."));
     assert!(body.contains("hx-confirm="));
     assert!(body.contains("hx-sync=\"body:drop\""));
@@ -2168,7 +2168,7 @@ async fn rendered_capacity_status_and_cancellation_match_database() {
     let body = response_body_string(response).await;
     assert!(body.contains("Booking cancelled"));
     assert!(body.contains("Join Waitlist"));
-    assert!(body.contains("Not booked"));
+    assert!(body.contains("Full · waitlist 0/1"));
 }
 
 #[tokio::test]

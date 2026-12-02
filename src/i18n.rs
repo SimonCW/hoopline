@@ -142,26 +142,20 @@ impl Locale {
             },
             BookingStatus::Confirmed => text.confirmed.into(),
             BookingStatus::Started => text.started.into(),
-            BookingStatus::Open => text.not_booked.into(),
-            BookingStatus::Full => text.full.into(),
-        }
-    }
-
-    pub(crate) fn player_capacity(self, slot: &Slot) -> String {
-        let count = slot.players.len();
-        let max = slot.max_players;
-        match self {
-            Self::En => format!("{count}/{max} players"),
-            Self::De => format!("{count} von {max} Plätzen belegt"),
-        }
-    }
-
-    pub(crate) fn waitlist_capacity(self, slot: &Slot) -> String {
-        let count = slot.waitlist.len();
-        let max = slot.max_waitlist;
-        match self {
-            Self::En => format!("{count}/{max} waitlist"),
-            Self::De => format!("{count} von {max} auf der Warteliste"),
+            BookingStatus::Open { spots_left } => match (self, spots_left) {
+                (Self::En, 1) => "1 spot left".into(),
+                (Self::En, _) => format!("{spots_left} spots left"),
+                (Self::De, 1) => "Noch 1 Platz frei".into(),
+                (Self::De, _) => format!("Noch {spots_left} Plätze frei"),
+            },
+            BookingStatus::WaitlistOpen {
+                waiting,
+                max_waitlist,
+            } => match self {
+                Self::En => format!("Full · waitlist {waiting}/{max_waitlist}"),
+                Self::De => format!("Voll · Warteliste {waiting}/{max_waitlist}"),
+            },
+            BookingStatus::Full => text.lists_full.into(),
         }
     }
 
@@ -454,7 +448,6 @@ copybook! {
     alert_off: "Promotion alerts are off on this device", "Benachrichtigungen zum Nachrücken sind auf diesem Gerät aus";
     alert_hint: "Allow notifications to get an alert if you move up.", "Erlaube Benachrichtigungen, um vom Nachrücken zu erfahren.";
     changed_game: "Changed game", "Geändertes Spiel";
-    availability: "Availability", "Verfügbarkeit";
     player_list: "Players", "Spielerliste";
     waitlist: "Waitlist", "Warteliste";
     edit_game: "Edit this game", "Spiel bearbeiten";
@@ -528,8 +521,6 @@ copybook! {
     back_to_slots: "Back to slots", "Zurück zu den Spielen";
     confirmed: "Confirmed 🏀", "Dabei 🏀";
     started: "Slot has started", "Spiel hat begonnen";
-    not_booked: "Not booked", "Nicht angemeldet";
-    full: "Slot full", "Spiel voll";
     booking_cancelled: "Booking cancelled. You are no longer on this list.", "Anmeldung zurückgezogen. Du stehst nicht mehr auf der Liste.";
     player_removed: "Player removed. The waitlist has been updated.", "Person entfernt. Die Warteliste wurde aktualisiert.";
     waitlist_promoted: "Waitlist player promoted.", "Person von der Warteliste nachgerückt.";
@@ -568,6 +559,90 @@ copybook! {
 #[cfg(test)]
 mod tests {
     use super::Locale;
+    use crate::models::{RosterEntry, Slot};
+
+    fn game(starts_at: &str, players: i64, waiting: i64) -> Slot {
+        let entry = |user_id| RosterEntry {
+            user_id,
+            name: format!("Member {user_id}"),
+        };
+        Slot {
+            id: 1,
+            revision: 0,
+            is_override: false,
+            datetime: starts_at.into(),
+            starts_at: chrono::DateTime::parse_from_rfc3339(starts_at)
+                .ok()
+                .map(|time| time.with_timezone(&chrono::Utc)),
+            venue: "Court".into(),
+            map_url: String::new(),
+            max_players: 10,
+            max_waitlist: 5,
+            players: (1..=players).map(entry).collect(),
+            waitlist: (101..101 + waiting).map(entry).collect(),
+        }
+    }
+
+    #[test]
+    fn booking_status_names_one_clear_state_in_both_languages() {
+        let future = "2099-01-05T19:00:00Z";
+        let cases = [
+            (
+                game(future, 0, 0),
+                None,
+                "10 spots left",
+                "Noch 10 Plätze frei",
+            ),
+            (
+                game(future, 9, 0),
+                Some(500),
+                "1 spot left",
+                "Noch 1 Platz frei",
+            ),
+            (
+                game(future, 10, 2),
+                Some(500),
+                "Full · waitlist 2/5",
+                "Voll · Warteliste 2/5",
+            ),
+            (
+                game(future, 10, 5),
+                Some(500),
+                "Player list and waitlist are full.",
+                "Spielerliste und Warteliste sind voll.",
+            ),
+            (game(future, 10, 5), Some(3), "Confirmed 🏀", "Dabei 🏀"),
+            (
+                game(future, 10, 5),
+                Some(102),
+                "Waitlist #2",
+                "Warteliste: Platz 2",
+            ),
+            (
+                game("2000-01-05T19:00:00Z", 3, 0),
+                Some(500),
+                "Slot has started",
+                "Spiel hat begonnen",
+            ),
+        ];
+        for (slot, user, english, german) in cases {
+            assert_eq!(Locale::En.booking_status(&slot, user.as_ref()), english);
+            assert_eq!(Locale::De.booking_status(&slot, user.as_ref()), german);
+        }
+    }
+
+    #[test]
+    fn capacity_bar_marks_a_full_player_list() {
+        let open = game("2099-01-05T19:00:00Z", 4, 0);
+        assert_eq!(open.player_fill_percent(), 40);
+        assert!(!open.players_full());
+        assert_eq!(open.status_kind(&None), "open");
+        let full = game("2099-01-05T19:00:00Z", 10, 1);
+        assert_eq!(full.player_fill_percent(), 100);
+        assert!(full.players_full());
+        assert_eq!(full.status_kind(&None), "full");
+        assert_eq!(full.status_kind(&Some(101)), "booked");
+    }
 
     #[test]
     fn admin_roster_labels_name_the_member_in_both_languages() {
