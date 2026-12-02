@@ -146,6 +146,22 @@ test('admin can edit a game and the recurring release setting', async ({ page, c
   expect(accessibility.violations).toEqual([]);
 });
 
+test('admin generates open games from the schedule page', async ({ page, context, baseURL }) => {
+  await context.addCookies([{ name: 'user_id', value: '1', url: baseURL }]);
+  await enterAdmin(page);
+  await expect(page.getByRole('button', { name: 'Generate open games' })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Edit recurring schedule' }).click();
+  await expect(page.getByRole('heading', { name: 'Recurring schedule' })).toBeVisible();
+  await Promise.all([
+    page.waitForURL(/\/admin\/slots\/generate#generation-result$/),
+    page.getByRole('button', { name: 'Generate open games' }).click(),
+  ]);
+  await expect(page.getByRole('status').filter({ hasText: /^Created \d+ games?\./ })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Recurring schedule' })).toBeVisible();
+  const results = await new AxeBuilder({ page }).analyze();
+  expect(results.violations).toEqual([]);
+});
+
 test('password controls admin access and leave keeps the member', async ({ page, context, baseURL }) => {
   await context.addCookies([{ name: 'user_id', value: '2', url: baseURL }]);
   await page.goto('/slots');

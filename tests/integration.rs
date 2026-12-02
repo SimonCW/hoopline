@@ -1327,8 +1327,8 @@ async fn manual_generation_reports_conflicting_linked_game() {
                 .method("POST")
                 .uri("/admin/slots/generate")
                 .header(header::COOKIE, "user_id=1; admin_session=test-session")
-                .header("x-hoopline-user", "1")
-                .body(Body::empty())
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from("user_id=1"))
                 .unwrap(),
         )
         .await
@@ -1867,6 +1867,64 @@ async fn post_admin_generate_slots_rejects_non_admin() {
 }
 
 #[tokio::test]
+async fn post_admin_generate_slots_rejects_a_stale_page_member() {
+    let pool = test_pool().await;
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM slots")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    for body in ["user_id=2", "user_id=", "", "user_id=not-an-id"] {
+        let response = app_with_pool(pool.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/admin/slots/generate")
+                    .header(header::COOKIE, "user_id=1; admin_session=test-session")
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT, "{body}");
+    }
+    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM slots")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(after, before);
+}
+
+#[tokio::test]
+async fn generate_button_is_on_the_schedule_page_not_the_overview() {
+    let pool = test_pool().await;
+    let app = app_with_pool(pool);
+    let get = |uri: &'static str| {
+        Request::builder()
+            .uri(uri)
+            .header(header::COOKIE, "user_id=1; admin_session=test-session")
+            .body(Body::empty())
+            .unwrap()
+    };
+    let overview = response_body_string(app.clone().oneshot(get("/slots")).await.unwrap()).await;
+    assert!(overview.contains("Admin mode"), "{overview}");
+    assert!(!overview.contains("/admin/slots/generate"), "{overview}");
+    assert!(!overview.contains("Generate open games"), "{overview}");
+    let fragment =
+        response_body_string(app.clone().oneshot(get("/slots/fragment")).await.unwrap()).await;
+    assert!(!fragment.contains("/admin/slots/generate"), "{fragment}");
+    let schedule = response_body_string(app.oneshot(get("/admin/schedule")).await.unwrap()).await;
+    assert!(
+        schedule.contains("action=\"/admin/slots/generate#generation-result\" method=\"post\""),
+        "{schedule}"
+    );
+    assert!(
+        schedule.contains("name=\"user_id\" value=\"1\""),
+        "{schedule}"
+    );
+}
+
+#[tokio::test]
 async fn post_admin_generate_slots_creates_future_slots() {
     let pool = test_pool().await;
     let app = app_with_pool(pool.clone());
@@ -1883,8 +1941,8 @@ async fn post_admin_generate_slots_creates_future_slots() {
                 .method("POST")
                 .uri("/admin/slots/generate")
                 .header(header::COOKIE, "user_id=1; admin_session=test-session")
-                .header("x-hoopline-user", "1")
-                .body(Body::empty())
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from("user_id=1"))
                 .unwrap(),
         )
         .await
@@ -1892,7 +1950,10 @@ async fn post_admin_generate_slots_creates_future_slots() {
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = response_body_string(response).await;
-    assert!(body.contains("id=\"slots-content\""));
+    // A normal form post returns the schedule page with the report.
+    assert!(body.contains("id=\"schedule-title\""), "{body}");
+    assert!(body.contains("id=\"generation-result\""), "{body}");
+    assert!(body.contains("Created "), "{body}");
 
     let after_count: i64 = sqlx::query("SELECT COUNT(*) as count FROM slots")
         .fetch_one(&pool)

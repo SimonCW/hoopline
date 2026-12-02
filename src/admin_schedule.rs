@@ -3,6 +3,7 @@
 use askama::Template;
 use axum::{
     Form,
+    body::Bytes,
     extract::{Path, State},
     http::HeaderMap,
     response::{Html, Response},
@@ -15,7 +16,9 @@ use crate::{
     error::{AppError, Problem},
     i18n::Language,
     identity::{AdminIdentity, current_user_from_headers},
-    identity_redirect, scheduling, themes,
+    identity_redirect,
+    models::UserIdentity,
+    scheduling, themes,
 };
 
 struct Schedule {
@@ -41,6 +44,7 @@ struct SchedulePage {
     release: String,
     release_revision: i64,
     next_release: String,
+    generation_feedback: String,
 }
 
 #[derive(Deserialize)]
@@ -61,17 +65,61 @@ pub(crate) struct ReleaseForm {
     revision: i64,
 }
 
+async fn admin_user(pool: &SqlitePool, headers: &HeaderMap) -> Result<UserIdentity, AppError> {
+    current_user_from_headers(pool, headers)
+        .await?
+        .filter(|user| user.has_admin_session)
+        .ok_or(AppError::Forbidden(Problem::AdminRequired))
+}
+
 pub(crate) async fn page(
     State(pool): State<SqlitePool>,
     lang: Language,
     headers: HeaderMap,
 ) -> Result<Html<String>, AppError> {
-    let user = current_user_from_headers(&pool, &headers)
-        .await?
-        .filter(|user| user.has_admin_session)
-        .ok_or(AppError::Forbidden(Problem::AdminRequired))?;
+    let user = admin_user(&pool, &headers).await?;
+    render(&pool, lang, &user, String::new()).await
+}
+
+/// Creates released games now and shows the schedule page with the report.
+///
+/// This is a normal form post, so it cannot send the `X-Hoopline-User`
+/// header. The form sends the displayed member ID as `user_id` instead. A
+/// missing or different ID returns the same conflict as a stale HTMX request.
+pub(crate) async fn generate(
+    State(pool): State<SqlitePool>,
+    lang: Language,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Html<String>, AppError> {
+    let user = admin_user(&pool, &headers).await?;
+    let displayed = url::form_urlencoded::parse(&body)
+        .find(|(key, _)| key == "user_id")
+        .and_then(|(_, value)| value.parse::<i64>().ok());
+    if displayed != Some(user.id) {
+        return Err(AppError::IdentityChanged);
+    }
+    let report = crate::db::create_upcoming_slots_report(&pool, crate::clock::now()).await?;
+    let feedback = std::iter::once(lang.locale.games_created(report.created))
+        .chain(
+            report
+                .warnings
+                .iter()
+                .map(|warning| warning.message(lang.locale)),
+        )
+        .collect::<Vec<_>>()
+        .join(" ");
+    render(&pool, lang, &user, feedback).await
+}
+
+async fn render(
+    pool: &SqlitePool,
+    lang: Language,
+    user: &UserIdentity,
+    generation_feedback: String,
+) -> Result<Html<String>, AppError> {
     let rows = sqlx::query("SELECT id, weekday, time_local, venue, map_url, max_players, max_waitlist, is_active, revision FROM slot_schedules ORDER BY weekday, time_local, id")
-        .fetch_all(&pool).await?;
+        .fetch_all(pool).await?;
     let schedules = rows
         .into_iter()
         .map(|row| {
@@ -90,7 +138,7 @@ pub(crate) async fn page(
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
     let settings =
         sqlx::query("SELECT sunday_release_time, revision FROM schedule_settings WHERE id = 1")
-            .fetch_one(&pool)
+            .fetch_one(pool)
             .await?;
     let release: String = settings.try_get("sunday_release_time")?;
     let time = NaiveTime::parse_from_str(&release, "%H:%M")
@@ -102,12 +150,13 @@ pub(crate) async fn page(
         SchedulePage {
             title: lang.text.recurring_schedule,
             lang,
-            theme_awards: themes::awards(&pool, user.id).await?,
+            theme_awards: themes::awards(pool, user.id).await?,
             user_id: user.id,
             schedules,
             release,
             release_revision: settings.try_get("revision")?,
             next_release,
+            generation_feedback,
         }
         .render()?,
     ))

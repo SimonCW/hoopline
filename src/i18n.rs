@@ -447,6 +447,7 @@ copybook! {
     admin_mode: "Admin mode", "Admin-Modus";
     edit_schedule: "Edit recurring schedule", "Spielplan bearbeiten";
     generate_games: "Generate open games", "Freigegebene Spiele erstellen";
+    generate_games_help: "Hoopline creates released games every minute. Use this button to create them now and to see which games were skipped.", "Hoopline erstellt freigegebene Spiele jede Minute. Mit dieser Schaltfläche erstellst du sie sofort und siehst, welche Spiele übersprungen wurden.";
     no_games: "No upcoming slots", "Keine anstehenden Spiele";
     no_games_help: "Please check again soon. New games open on Sunday evening.", "Schau bald wieder vorbei. Neue Spiele werden am Sonntagabend freigegeben.";
     enable_alerts: "Notify me if I move up", "Benachrichtige mich, wenn ich nachrücke";

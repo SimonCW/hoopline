@@ -53,7 +53,6 @@ struct SlotsTemplate {
     current_user_is_admin: bool,
     admin_mode: bool,
     push_state: &'static str,
-    generation_feedback: String,
     users: Vec<UserIdentity>,
     weeks: Vec<SlotWeek>,
 }
@@ -74,7 +73,6 @@ struct SlotsContentTemplate {
     current_user_is_admin: bool,
     admin_mode: bool,
     push_state: &'static str,
-    generation_feedback: String,
     users: Vec<UserIdentity>,
     weeks: Vec<SlotWeek>,
 }
@@ -268,7 +266,7 @@ fn app_with_push_config(pool: SqlitePool, push_config: push::Config, brand: Bran
             "/admin/slots/{slot_id}/promote/{user_id}",
             post(admin_promote_waitlist_user),
         )
-        .route("/admin/slots/generate", post(admin_generate_slots))
+        .route("/admin/slots/generate", post(admin_schedule::generate))
         .route("/users", get(users_fragment))
         .route("/users/select", post(select_user))
         .route("/users/logout", post(logout))
@@ -394,7 +392,6 @@ async fn index(
         push_state: push::device_state(&pool, &push_config, &headers, current_user_id)
             .await
             .unwrap_or("unavailable"),
-        generation_feedback: String::new(),
         users: if current_user_is_admin {
             list_users(&pool).await?
         } else {
@@ -443,7 +440,6 @@ async fn slots_fragment(
         push_state: push::device_state(&pool, &push_config, &headers, current_user_id)
             .await
             .unwrap_or("unavailable"),
-        generation_feedback: String::new(),
         users: if current_user_is_admin {
             list_users(&pool).await?
         } else {
@@ -662,34 +658,6 @@ async fn admin_promote_waitlist_user(
         current_user_is_admin: true,
         admin_mode: true,
         users: list_users(&pool).await?,
-    };
-    Ok(Html(template.render()?))
-}
-
-async fn admin_generate_slots(
-    State(pool): State<SqlitePool>,
-    lang: Language,
-    current_user: AdminIdentity,
-) -> Result<Html<String>, AppError> {
-    let report = db::create_upcoming_slots_report(&pool, clock::now()).await?;
-    let template = SlotsContentTemplate {
-        identity_refresh_html: String::new(),
-        current_user_id: Some(current_user.id()),
-        current_user_is_admin: true,
-        admin_mode: true,
-        generation_feedback: std::iter::once(lang.locale.games_created(report.created))
-            .chain(
-                report
-                    .warnings
-                    .iter()
-                    .map(|warning| warning.message(lang.locale)),
-            )
-            .collect::<Vec<_>>()
-            .join(" "),
-        lang,
-        push_state: "unavailable",
-        users: list_users(&pool).await?,
-        weeks: group_slots(list_slots(&pool).await?),
     };
     Ok(Html(template.render()?))
 }
