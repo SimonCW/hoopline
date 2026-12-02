@@ -95,7 +95,7 @@ impl Locale {
     }
 
     pub(crate) fn game_time(self, slot: &Slot) -> String {
-        slot.parsed_datetime()
+        slot.local_start()
             .map_or_else(|| slot.datetime.clone(), |time| self.local_time(time))
     }
 

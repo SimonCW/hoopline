@@ -1187,11 +1187,17 @@ fn slots_from_rows(rows: Vec<SqliteRow>) -> Result<Vec<Slot>, sqlx::Error> {
             if let Some(finished) = current_slot.take() {
                 slots.push(finished);
             }
+            let datetime: String = row.get("datetime");
+            // Parse once. An invalid time stays `None` and counts as started.
+            let starts_at = DateTime::parse_from_rfc3339(&datetime)
+                .ok()
+                .map(|time| time.with_timezone(&Utc));
             current_slot = Some(Slot {
                 id: slot_id,
                 revision: row.get("revision"),
                 is_override: row.get::<i64, _>("is_override") != 0,
-                datetime: row.get("datetime"),
+                datetime,
+                starts_at,
                 venue: row.get("venue"),
                 map_url: row.get("map_url"),
                 max_players: usize::try_from(row.try_get::<i64, _>("max_players")?)
@@ -1824,11 +1830,7 @@ mod tests {
             0
         );
         let slots = super::list_slots_at(&pool, now).await.unwrap();
-        assert!(
-            slots
-                .iter()
-                .all(|slot| chrono::DateTime::parse_from_rfc3339(&slot.datetime).unwrap() > now)
-        );
+        assert!(slots.iter().all(|slot| slot.starts_at.unwrap() > now));
     }
 
     #[tokio::test]

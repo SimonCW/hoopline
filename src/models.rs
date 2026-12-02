@@ -1,4 +1,4 @@
-use chrono::{DateTime, Datelike, NaiveDate};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use chrono_tz::{Europe::Berlin, Tz};
 
 #[derive(Clone, Debug)]
@@ -6,7 +6,10 @@ pub struct Slot {
     pub id: i64,
     pub revision: i64,
     pub is_override: bool,
+    /// Raw stored start time. Shown as is when it does not parse.
     pub datetime: String,
+    /// Parsed start time. `None` when `datetime` is not valid RFC 3339.
+    pub starts_at: Option<DateTime<Utc>>,
     pub venue: String,
     pub map_url: String,
     pub max_players: usize,
@@ -69,12 +72,12 @@ pub(crate) enum BookingStatus {
 
 impl Slot {
     pub fn edit_date(&self) -> String {
-        self.parsed_datetime()
+        self.local_start()
             .map_or_else(String::new, |value| value.format("%Y-%m-%d").to_string())
     }
 
     pub fn edit_time(&self) -> String {
-        self.parsed_datetime()
+        self.local_start()
             .map_or_else(String::new, |value| value.format("%H:%M").to_string())
     }
     pub fn has_user(&self, user_id: &i64) -> bool {
@@ -109,7 +112,7 @@ impl Slot {
     }
 
     pub fn has_started(&self) -> bool {
-        self.parsed_datetime()
+        self.starts_at
             .is_none_or(|time| time <= crate::clock::now())
     }
 
@@ -132,22 +135,21 @@ impl Slot {
     }
 
     pub fn week_key(&self) -> String {
-        self.parsed_datetime()
+        self.local_start()
             .map_or_else(String::new, |time| time.format("%G-W%V").to_string())
     }
 
     fn week_start(&self) -> Option<NaiveDate> {
-        let time = self.parsed_datetime()?;
+        let time = self.local_start()?;
         time.date_naive()
             .checked_sub_days(chrono::Days::new(u64::from(
                 time.weekday().num_days_from_monday(),
             )))
     }
 
-    pub(crate) fn parsed_datetime(&self) -> Option<DateTime<Tz>> {
-        DateTime::parse_from_rfc3339(&self.datetime)
-            .ok()
-            .map(|value| value.with_timezone(&Berlin))
+    /// Returns the start time in Berlin time.
+    pub(crate) fn local_start(&self) -> Option<DateTime<Tz>> {
+        self.starts_at.map(|time| time.with_timezone(&Berlin))
     }
 }
 
@@ -169,6 +171,9 @@ mod tests {
             revision: 0,
             is_override: false,
             datetime: datetime.into(),
+            starts_at: chrono::DateTime::parse_from_rfc3339(datetime)
+                .ok()
+                .map(|time| time.with_timezone(&chrono::Utc)),
             venue: "Court".into(),
             map_url: String::new(),
             max_players: 1,
