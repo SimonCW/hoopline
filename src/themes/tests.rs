@@ -102,11 +102,7 @@ async fn credit_uses_tip_off_roster_whether_admin_or_worker_goes_first() {
                 .unwrap();
         assert_eq!(users, [1]);
         assert_eq!(
-            db::find_slot(&pool, 1)
-                .await
-                .unwrap()
-                .unwrap()
-                .player_user_ids,
+            db::find_slot(&pool, 1).await.unwrap().unwrap().player_ids(),
             [2]
         );
     }

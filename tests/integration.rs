@@ -907,7 +907,7 @@ async fn admin_can_append_members_and_reorder_waitlist_with_revision_checks() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
-    assert_eq!(slot.waitlist_user_ids, vec![8, 7]);
+    assert_eq!(slot.waitlist_ids(), vec![8, 7]);
     assert_eq!(slot.revision, 3);
     let response = app
         .oneshot(post(
@@ -948,8 +948,8 @@ async fn stale_admin_remove_and_promote_leave_bookings_unchanged() {
         assert_eq!(response.status(), StatusCode::CONFLICT);
     }
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
-    assert!(slot.player_user_ids.contains(&2));
-    assert_eq!(slot.waitlist_user_ids, vec![7]);
+    assert!(slot.player_ids().contains(&2));
+    assert_eq!(slot.waitlist_ids(), vec![7]);
     assert_eq!(slot.revision, 1);
 }
 
@@ -985,9 +985,9 @@ async fn admin_roster_actions_work_after_a_game_starts() {
         assert_eq!(response.status(), StatusCode::OK, "{uri}");
     }
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
-    assert!(!slot.player_user_ids.contains(&2));
-    assert!(slot.player_user_ids.contains(&8));
-    assert!(slot.player_user_ids.contains(&7));
+    assert!(!slot.player_ids().contains(&2));
+    assert!(slot.player_ids().contains(&8));
+    assert!(slot.player_ids().contains(&7));
     assert_eq!(slot.revision, 5);
 }
 

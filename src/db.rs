@@ -11,7 +11,7 @@ use crate::{
     activity::{ActivityKind, BookingActivity, record_booking_at},
     error::{AppError, Problem},
     i18n::Locale,
-    models::{Slot, UserIdentity},
+    models::{RosterEntry, Slot, UserIdentity},
 };
 
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
@@ -1199,9 +1199,7 @@ fn slots_from_rows(rows: Vec<SqliteRow>) -> Result<Vec<Slot>, sqlx::Error> {
                 max_waitlist: usize::try_from(row.try_get::<i64, _>("max_waitlist")?)
                     .map_err(|error| sqlx::Error::Decode(Box::new(error)))?,
                 players: Vec::new(),
-                player_user_ids: Vec::new(),
                 waitlist: Vec::new(),
-                waitlist_user_ids: Vec::new(),
             });
         }
 
@@ -1210,12 +1208,11 @@ fn slots_from_rows(rows: Vec<SqliteRow>) -> Result<Vec<Slot>, sqlx::Error> {
             let is_waitlist: i64 = row.get("is_waitlist");
             let user_id: i64 = row.get("user_id");
             if let Some(slot) = current_slot.as_mut() {
+                let entry = RosterEntry { user_id, name };
                 if is_waitlist == 1 {
-                    slot.waitlist.push(name);
-                    slot.waitlist_user_ids.push(user_id);
+                    slot.waitlist.push(entry);
                 } else {
-                    slot.players.push(name);
-                    slot.player_user_ids.push(user_id);
+                    slot.players.push(entry);
                 }
             }
         }

@@ -11,10 +11,26 @@ pub struct Slot {
     pub map_url: String,
     pub max_players: usize,
     pub max_waitlist: usize,
-    pub players: Vec<String>,
-    pub player_user_ids: Vec<i64>,
-    pub waitlist: Vec<String>,
-    pub waitlist_user_ids: Vec<i64>,
+    pub players: Vec<RosterEntry>,
+    pub waitlist: Vec<RosterEntry>,
+}
+
+/// A member on the player list or the waitlist of a game.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RosterEntry {
+    pub user_id: i64,
+    pub name: String,
+}
+
+impl RosterEntry {
+    /// Returns true when this entry belongs to `user_id`.
+    pub fn is_user(&self, user_id: &Option<i64>) -> bool {
+        *user_id == Some(self.user_id)
+    }
+}
+
+fn contains_user(entries: &[RosterEntry], user_id: i64) -> bool {
+    entries.iter().any(|entry| entry.user_id == user_id)
 }
 
 #[derive(Clone, Debug)]
@@ -62,17 +78,15 @@ impl Slot {
             .map_or_else(String::new, |value| value.format("%H:%M").to_string())
     }
     pub fn has_user(&self, user_id: &i64) -> bool {
-        self.player_user_ids.contains(user_id) || self.waitlist_user_ids.contains(user_id)
+        contains_user(&self.players, *user_id) || contains_user(&self.waitlist, *user_id)
     }
 
     pub fn user_is_signed_up(&self, current_user_id: &Option<i64>) -> bool {
-        current_user_id.is_some_and(|user_id| {
-            self.player_user_ids.contains(&user_id) || self.waitlist_user_ids.contains(&user_id)
-        })
+        current_user_id.is_some_and(|user_id| self.has_user(&user_id))
     }
 
     pub fn user_is_waitlisted(&self, current_user_id: &Option<i64>) -> bool {
-        current_user_id.is_some_and(|user_id| self.waitlist_user_ids.contains(&user_id))
+        current_user_id.is_some_and(|user_id| contains_user(&self.waitlist, user_id))
     }
 
     pub fn can_accept_signup(&self) -> bool {
@@ -80,46 +94,18 @@ impl Slot {
             && (self.players.len() < self.max_players || self.waitlist.len() < self.max_waitlist)
     }
 
-    pub fn player_is_current_user(&self, index: &usize, current_user_id: &Option<i64>) -> bool {
-        current_user_id.is_some_and(|user_id| self.player_user_id(index) == user_id)
-    }
-
-    pub fn waitlist_is_current_user(&self, index: &usize, current_user_id: &Option<i64>) -> bool {
-        current_user_id.is_some_and(|user_id| self.waitlist_user_id(index) == user_id)
-    }
-
-    pub fn player_has_booking(&self, index: &usize) -> bool {
-        self.players.get(*index).is_some()
-    }
-
-    pub fn waitlist_has_booking(&self, index: &usize) -> bool {
-        self.waitlist.get(*index).is_some()
-    }
-
     pub fn can_promote_from_waitlist(&self) -> bool {
         self.players.len() < self.max_players
     }
 
-    pub fn player_name(&self, index: &usize) -> &str {
-        self.players.get(*index).map_or("-", String::as_str)
+    /// Returns the user IDs on the player list, in roster order.
+    pub fn player_ids(&self) -> Vec<i64> {
+        self.players.iter().map(|entry| entry.user_id).collect()
     }
 
-    pub fn waitlist_name(&self, index: &usize) -> &str {
-        self.waitlist.get(*index).map_or("-", String::as_str)
-    }
-
-    pub fn player_user_id(&self, index: &usize) -> i64 {
-        self.player_user_ids
-            .get(*index)
-            .copied()
-            .unwrap_or_default()
-    }
-
-    pub fn waitlist_user_id(&self, index: &usize) -> i64 {
-        self.waitlist_user_ids
-            .get(*index)
-            .copied()
-            .unwrap_or_default()
+    /// Returns the user IDs on the waitlist, in waitlist order.
+    pub fn waitlist_ids(&self) -> Vec<i64> {
+        self.waitlist.iter().map(|entry| entry.user_id).collect()
     }
 
     pub fn has_started(&self) -> bool {
@@ -129,11 +115,11 @@ impl Slot {
 
     pub(crate) fn booking_status(&self, user_id: Option<i64>) -> BookingStatus {
         if let Some(position) =
-            user_id.and_then(|id| self.waitlist_user_ids.iter().position(|user| *user == id))
+            user_id.and_then(|id| self.waitlist.iter().position(|entry| entry.user_id == id))
         {
             return BookingStatus::Waiting(position + 1);
         }
-        if user_id.is_some_and(|id| self.player_user_ids.contains(&id)) {
+        if user_id.is_some_and(|id| contains_user(&self.players, id)) {
             return BookingStatus::Confirmed;
         }
         if self.has_started() {
@@ -174,7 +160,7 @@ pub struct UserIdentity {
 
 #[cfg(test)]
 mod tests {
-    use super::{BookingStatus, Slot, group_slots};
+    use super::{BookingStatus, RosterEntry, Slot, group_slots};
     use crate::i18n::Locale;
 
     fn slot(datetime: &str) -> Slot {
@@ -187,10 +173,14 @@ mod tests {
             map_url: String::new(),
             max_players: 1,
             max_waitlist: 1,
-            players: vec!["Alex".into()],
-            player_user_ids: vec![1],
-            waitlist: vec!["Ben".into()],
-            waitlist_user_ids: vec![2],
+            players: vec![RosterEntry {
+                user_id: 1,
+                name: "Alex".into(),
+            }],
+            waitlist: vec![RosterEntry {
+                user_id: 2,
+                name: "Ben".into(),
+            }],
         }
     }
 

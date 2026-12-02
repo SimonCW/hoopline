@@ -83,11 +83,11 @@
                 <h4 id="players-{{ slot.id }}">{{ lang.text.player_list }}</h4>
                 {% if slot.players.is_empty() %}<p class="muted">{{ lang.text.no_players }}</p>{% endif %}
                 <ol class="roster-list">
-                    {% for name in slot.players %}
-                    <li data-testid="player-row" class="{% if slot.player_is_current_user(loop.index0, current_user_id) %}current-player{% endif %}">
-                        <span class="member-name">{{ name }}</span>
+                    {% for entry in slot.players %}
+                    <li data-testid="player-row" class="{% if entry.is_user(current_user_id) %}current-player{% endif %}">
+                        <span class="member-name">{{ entry.name }}</span>
                         {% if admin_mode && current_user_is_admin %}
-                        <form hx-post="/admin/slots/{{ slot.id }}/remove/{{ slot.player_user_id(loop.index0) }}" hx-confirm="{{ lang.text.confirm_remove_player }}">
+                        <form hx-post="/admin/slots/{{ slot.id }}/remove/{{ entry.user_id }}" hx-confirm="{{ lang.text.confirm_remove_player }}">
                             <input type="hidden" name="revision" value="{{ slot.revision }}">
                             <button type="submit" class="btn btn-small">{{ lang.text.remove }}</button>
                         </form>
@@ -100,27 +100,27 @@
                 <h4 id="waitlist-{{ slot.id }}">{{ lang.text.waitlist }}</h4>
                 {% if slot.waitlist.is_empty() %}<p class="muted">{{ lang.text.no_waiters }}</p>{% endif %}
                 <ol class="roster-list">
-                    {% for name in slot.waitlist %}
-                    <li data-testid="waitlist-row" class="{% if slot.waitlist_is_current_user(loop.index0, current_user_id) %}current-player{% endif %}">
-                        <span class="member-name">{{ name }}</span>
+                    {% for entry in slot.waitlist %}
+                    <li data-testid="waitlist-row" class="{% if entry.is_user(current_user_id) %}current-player{% endif %}">
+                        <span class="member-name">{{ entry.name }}</span>
                         {% if admin_mode && current_user_is_admin %}
                         <div class="admin-actions">
-                            <form hx-post="/admin/slots/{{ slot.id }}/move/{{ slot.waitlist_user_id(loop.index0) }}">
+                            <form hx-post="/admin/slots/{{ slot.id }}/move/{{ entry.user_id }}">
                                 <input type="hidden" name="revision" value="{{ slot.revision }}">
                                 <input type="hidden" name="direction" value="up">
-                                <button type="submit" class="btn btn-small" aria-label="{{ lang.locale.move_up(name) }}" {% if loop.first %}disabled{% endif %}>{{ lang.text.up }}</button>
+                                <button type="submit" class="btn btn-small" aria-label="{{ lang.locale.move_up(entry.name) }}" {% if loop.first %}disabled{% endif %}>{{ lang.text.up }}</button>
                             </form>
-                            <form hx-post="/admin/slots/{{ slot.id }}/move/{{ slot.waitlist_user_id(loop.index0) }}">
+                            <form hx-post="/admin/slots/{{ slot.id }}/move/{{ entry.user_id }}">
                                 <input type="hidden" name="revision" value="{{ slot.revision }}">
                                 <input type="hidden" name="direction" value="down">
-                                <button type="submit" class="btn btn-small" aria-label="{{ lang.locale.move_down(name) }}" {% if loop.last %}disabled{% endif %}>{{ lang.text.down }}</button>
+                                <button type="submit" class="btn btn-small" aria-label="{{ lang.locale.move_down(entry.name) }}" {% if loop.last %}disabled{% endif %}>{{ lang.text.down }}</button>
                             </form>
-                            <form hx-post="/admin/slots/{{ slot.id }}/remove/{{ slot.waitlist_user_id(loop.index0) }}" hx-confirm="{{ lang.text.confirm_remove_waiter }}">
+                            <form hx-post="/admin/slots/{{ slot.id }}/remove/{{ entry.user_id }}" hx-confirm="{{ lang.text.confirm_remove_waiter }}">
                                 <input type="hidden" name="revision" value="{{ slot.revision }}">
                                 <button type="submit" class="btn btn-small">{{ lang.text.remove }}</button>
                             </form>
                             {% if slot.can_promote_from_waitlist() %}
-                            <form hx-post="/admin/slots/{{ slot.id }}/promote/{{ slot.waitlist_user_id(loop.index0) }}">
+                            <form hx-post="/admin/slots/{{ slot.id }}/promote/{{ entry.user_id }}">
                                 <input type="hidden" name="revision" value="{{ slot.revision }}">
                                 <button type="submit" class="btn btn-small">{{ lang.text.promote }}</button>
                             </form>
