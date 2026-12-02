@@ -244,6 +244,8 @@ HTMX sends the rendered member ID in `X-Hoopline-User`. The extractor checks thi
 `robots.txt` asks search engines not to index the site. It does not prevent access.
 Anyone can select a player name; this is not authentication and does not prevent impersonation.
 
+The sign-in page sends all member names to every visitor, so the name search works without a server round trip. This is a deliberate choice for a small group. Anyone with the URL can read the member list.
+
 The app limits POST requests per connection IP: admin login allows 5 per minute and
 20 per hour; player selection allows 5 per minute and 10 per hour; sign-up and
 cancellation share a limit of 10 per minute and 20 per hour. A rejected request returns HTTP 429. Limits are held in
