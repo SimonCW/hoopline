@@ -222,11 +222,11 @@ cancellations. Keep those rules in the future feature, not in the stored events.
 
 ### Checks
 
-Install Rust, Node.js, Python 3, Just, and Chromium. Set up browser dependencies:
+Install Rust, Node.js, Python 3, and Just. Set up the test browsers:
 
 ```sh
 npm ci
-npx playwright install chromium
+npx playwright install chromium firefox webkit
 just test-all
 ```
 

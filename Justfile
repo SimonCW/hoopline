@@ -3,7 +3,7 @@ verify:
   cargo clippy --locked --all-targets --all-features
   cargo test --locked --all-targets --all-features
 
-# Run `npm ci` and `npx playwright install chromium` before the first run.
+# See README.md for browser setup before the first run.
 test-ui:
     cargo build --locked --features scenario-tests
     npm run test:ui

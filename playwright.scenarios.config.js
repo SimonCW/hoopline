@@ -16,6 +16,16 @@ export default defineConfig({
   projects: [
     { name: 'desktop', use: { ...devices['Desktop Chrome'] } },
     { name: 'mobile', use: { ...devices['Pixel 7'] } },
+    {
+      name: 'firefox',
+      testMatch: '**/last-player-spot.spec.js',
+      use: { ...devices['Desktop Firefox'] },
+    },
+    {
+      name: 'webkit',
+      testMatch: '**/last-player-spot.spec.js',
+      use: { ...devices['Desktop Safari'] },
+    },
   ],
   // Each test starts its own production binary. Do not use a shared webServer.
 });

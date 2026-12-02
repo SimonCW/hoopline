@@ -82,8 +82,11 @@ alerts to members without separate approval.
 - Existing Rust tests: route rendering, validation, transactions, and time math.
 - Existing browser tests: detailed layout, accessibility, and interaction checks.
 
-`just test-all` runs all these layers. Browser tests use mobile and desktop
-Chromium. The mobile project emulates a phone; it is not a physical-device test.
+`just test-all` runs all these layers. All browser tests run on desktop Chromium
+and an emulated Pixel 7. The two-player booking journey also runs on desktop
+Firefox and WebKit. It checks the last spot, waitlist promotion, and the saved
+roster after restart. WebKit tests the Safari engine; it does not test the Safari
+app or a physical iPhone.
 The complete suite runs the Rust tests once. Some browser scenarios replace
 older single-request Rust tests. Run `just test-all`, not only `cargo test`,
 before a merge.
@@ -93,7 +96,7 @@ generated action sequences, use `PROPTEST_CASES=500 just test-races`.
 ## CI and release builds
 
 `.github/workflows/verify.yml` runs `just test-all` on pull requests and pushes
-to `main`. It installs Chromium with Linux dependencies and retains browser
+to `main`. It installs Chromium, Firefox, and WebKit with Linux dependencies and retains browser
 failure artifacts and generated regression seeds for seven days.
 The container-build job requires successful verification. It builds the normal
 Docker image without the test-clock feature. It does not publish or deploy it.
@@ -104,8 +107,7 @@ configuration. npm's download cache remains enabled through `setup-node`.
 Docker Buildx caches intermediate layers in GitHub Actions, including
 `cargo-chef` dependency builds. The first run fills each cache; later runs can
 reuse it. GitHub isolates pull-request caches from the default branch.
-All tests still run on every verification. Chromium and its Linux dependencies
-are installed normally; caching them adds little value for this small suite.
+All tests still run on every verification.
 
 Hostim deployment is configured outside this repository. If it deploys directly
 from Git, use a CI gate if the provider supports it. Require the `Verify`

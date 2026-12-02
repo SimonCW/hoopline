@@ -38,7 +38,7 @@ jobs:
           fi
           just --version
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chromium firefox webkit
       - name: Run the complete local verification command
         run: just test-all
       - name: Save failure diagnostics
