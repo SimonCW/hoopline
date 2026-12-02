@@ -202,7 +202,7 @@ impl Locale {
             return String::new();
         };
         match self {
-            Self::En => format!("Week of {}", monday.format("%d %b %Y")),
+            Self::En => format!("Week of {}", monday.format("%-d %b %Y")),
             Self::De => format!("Woche ab {}", monday.format("%d.%m.%Y")),
         }
     }
