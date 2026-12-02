@@ -1237,7 +1237,7 @@ fn slots_from_rows(rows: Vec<SqliteRow>) -> Result<Vec<Slot>, sqlx::Error> {
 ///
 /// Returns an error when user querying or row decoding fails.
 pub async fn list_users(pool: &SqlitePool) -> Result<Vec<UserIdentity>, sqlx::Error> {
-    let rows = sqlx::query("SELECT id, name, is_admin FROM users ORDER BY name ASC")
+    let rows = sqlx::query("SELECT id, name FROM users ORDER BY name ASC")
         .fetch_all(pool)
         .await?;
 
@@ -1246,7 +1246,7 @@ pub async fn list_users(pool: &SqlitePool) -> Result<Vec<UserIdentity>, sqlx::Er
             Ok(UserIdentity {
                 id: row.try_get("id")?,
                 name: row.try_get("name")?,
-                is_admin: row.try_get::<i64, _>("is_admin")? == 1,
+                has_admin_session: false,
             })
         })
         .collect()
@@ -1261,7 +1261,7 @@ pub async fn find_user_by_id(
     pool: &SqlitePool,
     user_id: i64,
 ) -> Result<Option<UserIdentity>, sqlx::Error> {
-    let row = sqlx::query("SELECT id, name, is_admin FROM users WHERE id = ?")
+    let row = sqlx::query("SELECT id, name FROM users WHERE id = ?")
         .bind(user_id)
         .fetch_optional(pool)
         .await?;
@@ -1270,7 +1270,7 @@ pub async fn find_user_by_id(
         Ok(UserIdentity {
             id: record.try_get("id")?,
             name: record.try_get("name")?,
-            is_admin: record.try_get::<i64, _>("is_admin")? == 1,
+            has_admin_session: false,
         })
     })
     .transpose()
@@ -1285,18 +1285,17 @@ pub async fn find_user_by_name(
     pool: &SqlitePool,
     name: &str,
 ) -> Result<Option<UserIdentity>, sqlx::Error> {
-    let row = sqlx::query(
-        "SELECT id, name, is_admin FROM users WHERE name = ? COLLATE NOCASE ORDER BY id LIMIT 1",
-    )
-    .bind(name)
-    .fetch_optional(pool)
-    .await?;
+    let row =
+        sqlx::query("SELECT id, name FROM users WHERE name = ? COLLATE NOCASE ORDER BY id LIMIT 1")
+            .bind(name)
+            .fetch_optional(pool)
+            .await?;
 
     row.map(|record| {
         Ok(UserIdentity {
             id: record.try_get("id")?,
             name: record.try_get("name")?,
-            is_admin: record.try_get::<i64, _>("is_admin")? == 1,
+            has_admin_session: false,
         })
     })
     .transpose()
@@ -1314,7 +1313,7 @@ pub async fn create_user(pool: &SqlitePool, name: &str) -> Result<UserIdentity, 
         .execute(pool)
         .await?;
 
-    let row = sqlx::query("SELECT id, name, is_admin FROM users WHERE name = ?")
+    let row = sqlx::query("SELECT id, name FROM users WHERE name = ?")
         .bind(name)
         .fetch_one(pool)
         .await?;
@@ -1322,7 +1321,7 @@ pub async fn create_user(pool: &SqlitePool, name: &str) -> Result<UserIdentity, 
     Ok(UserIdentity {
         id: row.try_get("id")?,
         name: row.try_get("name")?,
-        is_admin: row.try_get::<i64, _>("is_admin")? == 1,
+        has_admin_session: false,
     })
 }
 

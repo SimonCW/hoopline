@@ -68,7 +68,7 @@ pub(crate) async fn page(
 ) -> Result<Html<String>, AppError> {
     let user = current_user_from_headers(&pool, &headers)
         .await?
-        .filter(|user| user.is_admin)
+        .filter(|user| user.has_admin_session)
         .ok_or(AppError::Forbidden(Problem::AdminRequired))?;
     let rows = sqlx::query("SELECT id, weekday, time_local, venue, map_url, max_players, max_waitlist, is_active, revision FROM slot_schedules ORDER BY weekday, time_local, id")
         .fetch_all(&pool).await?;

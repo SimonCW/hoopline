@@ -153,11 +153,16 @@ impl Slot {
     }
 }
 
+/// A member as selected by the `user_id` cookie.
+///
+/// `has_admin_session` is true only when the request also carries a valid
+/// admin session for this member. The `users.is_admin` column is unused and
+/// does not grant access.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UserIdentity {
     pub id: i64,
     pub name: String,
-    pub is_admin: bool,
+    pub has_admin_session: bool,
 }
 
 #[cfg(test)]

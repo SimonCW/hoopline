@@ -18,8 +18,8 @@ impl BookingIdentity {
         self.0.id
     }
 
-    pub(crate) fn is_admin(&self) -> bool {
-        self.0.is_admin
+    pub(crate) fn has_admin_session(&self) -> bool {
+        self.0.has_admin_session
     }
 
     fn checked(user: UserIdentity, headers: &HeaderMap) -> Result<Self, AppError> {
@@ -67,7 +67,7 @@ impl FromRequestParts<SqlitePool> for AdminIdentity {
     ) -> Result<Self, Self::Rejection> {
         let user = current_user_from_headers(pool, &parts.headers)
             .await?
-            .filter(|user| user.is_admin)
+            .filter(|user| user.has_admin_session)
             .ok_or(AppError::Forbidden(crate::error::Problem::AdminRequired))?;
         Ok(Self(BookingIdentity::checked(user, &parts.headers)?))
     }
@@ -80,7 +80,7 @@ pub(crate) async fn current_user_from_headers(
     if let Some(user_id) = user_id_from_cookie(headers) {
         let mut user = find_user_by_id(pool, user_id).await?;
         if let Some(ref mut user) = user {
-            user.is_admin = if let Some(token) = cookie_value(headers, "admin_session") {
+            user.has_admin_session = if let Some(token) = cookie_value(headers, "admin_session") {
                 sqlx::query_scalar::<_, i64>("SELECT EXISTS(SELECT 1 FROM admin_sessions WHERE token = ? AND user_id = ? AND expires_at > ?)")
                     .bind(token)
                     .bind(user.id)

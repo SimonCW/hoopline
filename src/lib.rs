@@ -358,7 +358,7 @@ async fn admin_edit_game_page(
 ) -> Result<Html<String>, AppError> {
     let user = current_user_from_headers(&pool, &headers)
         .await?
-        .filter(|user| user.is_admin)
+        .filter(|user| user.has_admin_session)
         .ok_or(AppError::Forbidden(Problem::AdminRequired))?;
     let slot = find_slot(&pool, slot_id)
         .await?
@@ -432,7 +432,7 @@ async fn index(
         return Ok(Html(welcome.render()?).into_response());
     };
     let current_user_id = Some(current_user.id);
-    let current_user_is_admin = current_user.is_admin;
+    let current_user_is_admin = current_user.has_admin_session;
     if let Err(error) = themes::process_started_games(&pool, clock::now()).await {
         eprintln!("theme progress failed; showing saved awards: {error}");
     }
@@ -479,7 +479,9 @@ async fn slots_fragment(
     {
         return Ok(identity_redirect(&headers, "/slots"));
     }
-    let current_user_is_admin = current_user.as_ref().is_some_and(|user| user.is_admin);
+    let current_user_is_admin = current_user
+        .as_ref()
+        .is_some_and(|user| user.has_admin_session);
     let template = SlotsContentTemplate {
         identity_refresh_html: render_user_selector(
             &pool,
@@ -580,9 +582,9 @@ async fn signup_slot(
         lang,
         slot,
         current_user_id: Some(current_user.id()),
-        current_user_is_admin: current_user.is_admin(),
-        admin_mode: current_user.is_admin(),
-        users: if current_user.is_admin() {
+        current_user_is_admin: current_user.has_admin_session(),
+        admin_mode: current_user.has_admin_session(),
+        users: if current_user.has_admin_session() {
             list_users(&pool).await?
         } else {
             Vec::new()
@@ -619,9 +621,9 @@ async fn cancel_slot(
         lang,
         slot,
         current_user_id: Some(current_user.id()),
-        current_user_is_admin: current_user.is_admin(),
-        admin_mode: current_user.is_admin(),
-        users: if current_user.is_admin() {
+        current_user_is_admin: current_user.has_admin_session(),
+        admin_mode: current_user.has_admin_session(),
+        users: if current_user.has_admin_session() {
             list_users(&pool).await?
         } else {
             Vec::new()
@@ -805,7 +807,7 @@ async fn render_user_selector(
         },
         selected_user_id: user.map(|user| user.id),
         current_user_label: user.map_or_else(String::new, |user| {
-            if user.is_admin {
+            if user.has_admin_session {
                 format!("{} | Admin", user.name)
             } else {
                 user.name.clone()
