@@ -54,12 +54,11 @@ impl BookingIdentity {
         {
             (value.to_str().ok().map(str::to_owned), DisplayedBy::Header)
         } else {
-            let config = parts
+            let app_origin = parts
                 .extensions
                 .get::<push::Config>()
-                .cloned()
-                .unwrap_or_default();
-            origin::check_same_origin(&parts.headers, &config)?;
+                .and_then(|config| config.origin.as_deref());
+            origin::check_same_origin(&parts.headers, &parts.uri, app_origin)?;
             (query_value(parts.uri.query(), "as"), DisplayedBy::Query)
         };
         if displayed_id.and_then(|value| value.parse::<i64>().ok()) != Some(user.id) {

@@ -30,7 +30,7 @@ use axum::{
     Extension, Form, Router,
     body::Bytes,
     extract::{DefaultBodyLimit, Path, State},
-    http::{HeaderMap, HeaderName, HeaderValue, header},
+    http::{HeaderMap, HeaderName, HeaderValue, Uri, header},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
 };
@@ -812,10 +812,11 @@ async fn render_user_selector(
 async fn select_user(
     State(pool): State<SqlitePool>,
     Extension(push_config): Extension<push::Config>,
+    uri: Uri,
     headers: HeaderMap,
     Form(form): Form<UserSelectionForm>,
 ) -> Result<Response, AppError> {
-    origin::check_form_post(&headers, &push_config)?;
+    origin::check_form_post(&headers, &uri, push_config.origin.as_deref())?;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let member_name = form
         .member_name
@@ -953,9 +954,10 @@ fn identity_redirect(headers: &HeaderMap, destination: &str) -> Response {
 async fn logout(
     State(pool): State<SqlitePool>,
     Extension(push_config): Extension<push::Config>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    origin::check_form_post(&headers, &push_config)?;
+    origin::check_form_post(&headers, &uri, push_config.origin.as_deref())?;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     if let Some(token) = cookie_value(&headers, "admin_session") {
         sqlx::query("DELETE FROM admin_sessions WHERE token = ?")
@@ -1012,11 +1014,12 @@ async fn admin_login(
     State(pool): State<SqlitePool>,
     Extension(push_config): Extension<push::Config>,
     lang: Language,
+    uri: Uri,
     headers: HeaderMap,
     Form(form): Form<AdminLoginForm>,
 ) -> Result<Response, AppError> {
     // Without this check, a same-site page could post wrong passwords and lock out an admin.
-    origin::check_form_post(&headers, &push_config)?;
+    origin::check_form_post(&headers, &uri, push_config.origin.as_deref())?;
     let user = current_user_from_headers(&pool, &headers)
         .await?
         .ok_or(AppError::IdentityChanged)?;
@@ -1101,9 +1104,10 @@ async fn revoke_admin_session(pool: &SqlitePool, headers: &HeaderMap) -> Result<
 async fn admin_logout(
     State(pool): State<SqlitePool>,
     Extension(push_config): Extension<push::Config>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    origin::check_form_post(&headers, &push_config)?;
+    origin::check_form_post(&headers, &uri, push_config.origin.as_deref())?;
     revoke_admin_session(&pool, &headers).await?;
     let mut response = identity_redirect(&headers, "/slots");
     response

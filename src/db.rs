@@ -717,29 +717,29 @@ async fn insert_generated_slot(
         .single()
         .ok_or_else(|| sqlx::Error::Protocol("invalid local date".into()))?;
     let result = sqlx::query(
-                "INSERT INTO slots (datetime, venue, map_url, max_players, max_waitlist, duration_minutes, schedule_id, occurrence_date)
-                 SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (
-                     SELECT 1 FROM slots WHERE schedule_id IS NULL AND venue = ?
-                     AND julianday(datetime) >= julianday(?) AND julianday(datetime) < julianday(?)
-                 ) AND NOT EXISTS (
-                     SELECT 1 FROM slot_generation_exclusions WHERE venue = ? AND local_date = ?
-                 ) ON CONFLICT DO NOTHING",
-            )
-            .bind(datetime)
-            .bind(&schedule.venue)
-            .bind(&schedule.map_url)
-            .bind(schedule.max_players)
-            .bind(schedule.max_waitlist)
-            .bind(schedule.duration_minutes)
-            .bind(schedule.id)
-            .bind(target_date.to_string())
-            .bind(&schedule.venue)
-            .bind(day_start.to_rfc3339())
-            .bind(day_end.to_rfc3339())
-            .bind(&schedule.venue)
-            .bind(target_date.to_string())
-            .execute(&mut **tx)
-            .await?;
+        "INSERT INTO slots (datetime, venue, map_url, max_players, max_waitlist, duration_minutes, schedule_id, occurrence_date)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (
+             SELECT 1 FROM slots WHERE schedule_id IS NULL AND venue = ?
+             AND julianday(datetime) >= julianday(?) AND julianday(datetime) < julianday(?)
+         ) AND NOT EXISTS (
+             SELECT 1 FROM slot_generation_exclusions WHERE venue = ? AND local_date = ?
+         ) ON CONFLICT DO NOTHING",
+    )
+    .bind(datetime)
+    .bind(&schedule.venue)
+    .bind(&schedule.map_url)
+    .bind(schedule.max_players)
+    .bind(schedule.max_waitlist)
+    .bind(schedule.duration_minutes)
+    .bind(schedule.id)
+    .bind(target_date.to_string())
+    .bind(&schedule.venue)
+    .bind(day_start.to_rfc3339())
+    .bind(day_end.to_rfc3339())
+    .bind(&schedule.venue)
+    .bind(target_date.to_string())
+    .execute(&mut **tx)
+    .await?;
     Ok(result.rows_affected())
 }
 

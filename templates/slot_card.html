@@ -8,7 +8,7 @@
             {% if slot.is_override %}<p class="muted">{{ lang.text.changed_game }}</p>{% endif %}
         </div>
         <div class="booking-state">
-            <p class="booking-status status-{{ slot.status_kind(current_user_id) }}" data-testid="booking-status">{{ lang.locale.booking_status(slot, current_user_id.as_ref()) }}</p>
+            <p class="booking-status status-{{ slot.status_kind(*current_user_id) }}" data-testid="booking-status">{{ lang.locale.booking_status(slot, current_user_id.as_ref()) }}</p>
             {% if !admin_mode && !slot.has_started() && slot.user_is_waitlisted(current_user_id) %}
             <details class="waitlist-alerts" data-waitlist-alerts hidden>
                 <summary title="{{ lang.text.alert_off }}">

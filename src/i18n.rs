@@ -433,10 +433,11 @@ pub(crate) struct LanguageForm {
 pub(crate) async fn change_language(
     State(pool): State<SqlitePool>,
     Extension(push_config): Extension<push::Config>,
+    uri: Uri,
     headers: HeaderMap,
     Form(form): Form<LanguageForm>,
 ) -> Result<Response, AppError> {
-    crate::origin::check_form_post(&headers, &push_config)?;
+    crate::origin::check_form_post(&headers, &uri, push_config.origin.as_deref())?;
     push::update_language(&pool, &headers, form.locale).await?;
     let mut response = identity_redirect(&headers, page_path(&form.return_to).unwrap_or("/"));
     let secure = if crate::secure_cookies() {
@@ -771,12 +772,12 @@ mod tests {
         let open = game("2099-01-05T19:00:00Z", 4, 0);
         assert_eq!(open.player_fill_percent(), 40);
         assert!(!open.players_full());
-        assert_eq!(open.status_kind(&None), "open");
+        assert_eq!(open.status_kind(None), "open");
         let full = game("2099-01-05T19:00:00Z", 10, 1);
         assert_eq!(full.player_fill_percent(), 100);
         assert!(full.players_full());
-        assert_eq!(full.status_kind(&None), "full");
-        assert_eq!(full.status_kind(&Some(101)), "booked");
+        assert_eq!(full.status_kind(None), "full");
+        assert_eq!(full.status_kind(Some(101)), "booked");
     }
 
     #[test]

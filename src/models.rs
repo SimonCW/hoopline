@@ -158,8 +158,8 @@ impl Slot {
     }
 
     /// Returns the CSS name of the status style: `booked`, `open`, `full` or `started`.
-    pub fn status_kind(&self, user_id: &Option<i64>) -> &'static str {
-        match self.booking_status(*user_id) {
+    pub fn status_kind(&self, user_id: Option<i64>) -> &'static str {
+        match self.booking_status(user_id) {
             BookingStatus::Waiting(_) | BookingStatus::Confirmed => "booked",
             BookingStatus::Open { .. } => "open",
             BookingStatus::WaitlistOpen { .. } | BookingStatus::Full => "full",
