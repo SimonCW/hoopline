@@ -799,6 +799,12 @@ mod tests {
             Locale::De.absolute_time(berlin(2026, 12, 9, 20), None, now),
             "Mi., 09.12. · 20:00"
         );
+        // German game times have no "Uhr", also with an end time.
+        let end = berlin(2026, 12, 8, 21) + chrono::Duration::minutes(45);
+        assert_eq!(
+            Locale::De.absolute_time(berlin(2026, 12, 8, 20), Some(end), now),
+            "Di., 08.12. · 20:00–21:45"
+        );
     }
 
     #[test]

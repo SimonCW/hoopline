@@ -1578,15 +1578,26 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
+        // An admin already set this Tuesday schedule to 90 minutes.
+        let custom: i64 = sqlx::query_scalar(
+            "INSERT INTO slot_schedules (weekday, time_local, venue, duration_minutes)
+             VALUES (2, '20:00', 'Hall', 90) RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         sqlx::query(
             "INSERT INTO slots (id, datetime, venue, schedule_id, occurrence_date, is_override, duration_minutes) VALUES
              (101, '2099-01-06T19:00:00Z', 'Ceci', ?1, '2099-01-06', 0, 120),
              (102, '2099-01-13T19:00:00Z', 'Ceci', ?1, '2099-01-13', 1, 120),
              (103, '2099-01-20T19:00:00Z', 'Ceci', ?1, '2099-01-20', 0, 90),
-             (104, '2099-01-05T19:00:00Z', 'Luisenschule', ?2, '2099-01-05', 0, 120)",
+             (104, '2099-01-05T19:00:00Z', 'Luisenschule', ?2, '2099-01-05', 0, 120),
+             (105, '2099-01-27T19:00:00Z', 'Hall', ?3, '2099-01-27', 0, 120),
+             (106, '2099-01-28T19:00:00Z', 'Ceci', ?1, '2099-01-28', 0, 120)",
         )
         .bind(tuesday)
         .bind(monday)
+        .bind(custom)
         .execute(&pool)
         .await
         .unwrap();
@@ -1595,13 +1606,25 @@ mod tests {
             .await
             .unwrap();
         let games: Vec<(i64, i64)> = sqlx::query_as(
-            "SELECT id, duration_minutes FROM slots WHERE id BETWEEN 101 AND 104 ORDER BY id",
+            "SELECT id, duration_minutes FROM slots WHERE id BETWEEN 101 AND 106 ORDER BY id",
         )
         .fetch_all(&pool)
         .await
         .unwrap();
-        // Unedited Tuesday game: 105. Edited game, custom length, Monday: unchanged.
-        assert_eq!(games, vec![(101, 105), (102, 120), (103, 90), (104, 120)]);
+        // Only the unedited Tuesday game of a 105-minute schedule changes. An edited
+        // game, a custom game length, a Monday game, a game of a 90-minute schedule
+        // and a game that is not on a Tuesday stay as they are.
+        assert_eq!(
+            games,
+            vec![
+                (101, 105),
+                (102, 120),
+                (103, 90),
+                (104, 120),
+                (105, 120),
+                (106, 120)
+            ]
+        );
     }
 
     async fn promotion_fixture() -> sqlx::SqlitePool {
