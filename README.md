@@ -89,7 +89,7 @@ Press `q` in Bacon to stop it.
   booking.
 - New games open every Sunday at 19:00 Berlin time for the week starting eight days later. For example, Sunday 8 November opens 16–22 November. Renewal runs every minute. Admins can change the shared Sunday release time.
 - New schedule times use `Europe/Berlin`, including daylight-saving changes. Dates show local times without a time-zone label. Game cards show "Today" or "Tomorrow" for those Berlin dates and a short date otherwise. The year appears only for games outside the current Berlin year.
-- Existing slots retain their stored instant and bookings after migration. Review legacy slot times separately; they are not silently moved. Generation does not create a duplicate for the same venue and local date.
+- Generation does not create a duplicate for the same venue and local date.
 - Returning to the page refreshes slot state and the selected identity. **Refresh slots** updates them manually.
 - Booking actions are tied to the member shown on the page. If another tab changes the selected user, stale actions return an error without changing bookings. Refresh before trying again.
 - Booking works without JavaScript. Sign Up, Cancel, and the admin roster buttons are normal forms; after the change, the browser returns to the game card. Without JavaScript, Cancel first opens a page that asks for confirmation, with a **Keep booking** link. Name suggestions, the refresh button, waitlist alerts, themes, and the admin game and schedule editors need JavaScript; the page says so.
@@ -150,7 +150,7 @@ to another device, but does not prevent impersonation.
 - The existing database admin flag does not grant access. Member name selection is still not authenticated. Admin actions require the separate admin session. Five failed password attempts temporarily block admin login for that member for 15 minutes. This limit does not prevent guessing across member names; use a strong password and external rate limiting.
 - Admins can add or remove members and reorder the waitlist. Removing a player promotes the first waiting member. Adding a player ahead of the waitlist is an explicit override. These roster controls also work for games that already started. The activity log records each admin roster change and game edit with the admin as actor.
 - **Edit this game** changes one occurrence. When bookings exist and the time or location changes, the admin must choose whether to keep or clear them. Clearing removes players and waitlist members without notifications. A change of only the length or the map link keeps the bookings without a choice.
-- Each game has a length in minutes (15 to 600). A recurring schedule sets the length for its new games. Existing schedules and games use 120 minutes. Migration 018 sets Tuesday 20:00 schedules, and their unedited games, to 105 minutes (20:00–21:45). Game cards show the time range, for example "20:00–21:45".
+- Each game has a length in minutes (15 to 600). A recurring schedule sets the length for its new games. The default length is 120 minutes. The seeded Tuesday schedule uses 105 minutes (20:00–21:45). Game cards show the time range, for example "20:00–21:45".
 - **Edit recurring schedule** changes defaults for newly generated games only. Existing games and bookings stay unchanged. Pausing a schedule does not remove published games. Previously opened games remain available when the release time changes. The schedule page also has **Generate open games**. It creates released games at once, instead of at the next one-minute renewal, and reports skipped games (invalid local time or a duplicate time and venue). It is a normal form post with the displayed member ID in the `as` query parameter, so the same-origin rule in [Identity checks for booking actions](#identity-checks-for-booking-actions) applies. After the post, the app redirects (HTTP 303) to the schedule page, which shows the report. A reload does not create games again. The redirect URL holds only typed values: the number of created games, and for each skipped game the reason, the date and the schedule ID. The page reads venue names from the schedules and lists at most 20 skipped games, so a crafted link cannot put free text on the page.
 
 ### Activity log
@@ -199,9 +199,8 @@ promotions do not count as late promotions.
 
 Selecting a name, logging out, page views, rejected requests, and preview data
 do not create entries. Recurring schedule and release-time changes do not
-create entries. There is no history before this migration, and no admin
-history before admin actions were logged. This is activity history, not a
-complete record from which to rebuild the roster.
+create entries. This is activity history, not a complete record from which
+to rebuild the roster.
 
 Each row has an increasing ID, an action kind, an actor, and a subject.
 The actor is the member who caused the action. For admin kinds, the actor is
@@ -230,8 +229,7 @@ format; the current version is 1. For booking and admin roster actions, `details
   Booking IDs use SQLite `AUTOINCREMENT` and are not reused by the app after
   deletion. The same ID links all events for one booking lifecycle, including
   bookings added by admins. A rebooking gets a new ID, even in the same second.
-  Activity IDs identify individual events. The migration preserves existing
-  bookings and their IDs, but cannot recover events from before the migration.
+  Activity IDs identify individual events.
 - `list`: `players` or `waitlist`.
 - `position`: the position when the action was recorded.
 - `caused_by_activity_id`: the cancellation or removal event ID for an
@@ -347,6 +345,30 @@ This repository's Docker image now defaults `DATABASE_URL` to `/data/hoopline.db
 If `DATABASE_URL` is not set and `/data` is unavailable, the app falls back to local `sqlite://tmp/hoopline.db` for development.
 
 Container startup uses a root entrypoint only to validate/fix `/data` permissions, then immediately drops to `appuser` before running `hoopline`.
+
+### Database schema
+
+The app applies the SQLx migrations in `migrations/` at startup. On
+2026-12-03, the earlier migrations were squashed into one
+`migrations/001_initial.sql`. It creates the complete schema and these
+recurring schedules, each with 15 places and 5 waitlist places:
+
+| Day | Time | Location | Length |
+| --- | --- | --- | --- |
+| Monday | 20:00 | Ceci 2 | 120 minutes |
+| Tuesday | 20:00 | Ceci | 105 minutes |
+| Thursday | 20:00 | Diesterweg | 120 minutes |
+
+The Ceci and Diesterweg schedules have a map link. The Ceci 2 schedule has no
+map link. A new database has no members, games, or bookings. Admins can change
+the schedules and map links on the schedule page.
+
+A database created by the old migrations cannot be used with this version.
+The app does not start, because SQLx finds applied migrations that no longer
+exist. Start with a new, empty database. For local development, stop the app
+and delete `tmp/hoopline.db`.
+Add schema changes as new migrations (`002_...`). Do not change an applied
+migration.
 
 ## Deploy with Docker
 

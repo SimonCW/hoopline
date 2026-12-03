@@ -5,7 +5,7 @@ import sys
 
 with sqlite3.connect(sys.argv[1]) as db:
     db.execute("PRAGMA foreign_keys = ON")
-    # Discard migration sample games in this new database, not in any shared DB.
+    # Discard generated games in this new database, not in any shared DB.
     db.execute("DELETE FROM bookings")
     db.execute("DELETE FROM slots")
     db.execute("UPDATE slot_schedules SET is_active = 0")
