@@ -386,21 +386,7 @@ pub async fn init_pool(database_url: &str) -> Result<SqlitePool, sqlx::Error> {
     sqlx::query("PRAGMA foreign_keys = ON;")
         .execute(&pool)
         .await?;
-    let new_database: bool = sqlx::query_scalar(
-        "SELECT NOT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations')",
-    )
-    .fetch_one(&pool)
-    .await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
-    if new_database {
-        let mut tx = pool.begin().await?;
-        sqlx::query("DELETE FROM bookings")
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("DELETE FROM slots").execute(&mut *tx).await?;
-        sqlx::query("DELETE FROM users").execute(&mut *tx).await?;
-        tx.commit().await?;
-    }
 
     Ok(pool)
 }
@@ -1855,6 +1841,15 @@ mod tests {
     #[tokio::test]
     async fn new_database_has_no_players_or_bookings() {
         let pool = init_pool("sqlite::memory:").await.unwrap();
+        // The migration creates no members, games or bookings.
+        for table in ["users", "slots", "bookings"] {
+            let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(count, 0, "{table}");
+        }
+        // Generation adds games, but no members or bookings.
         create_upcoming_slots(&pool, Utc::now()).await.unwrap();
         for table in ["users", "bookings"] {
             let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
