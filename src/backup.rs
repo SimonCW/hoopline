@@ -186,13 +186,34 @@ pub(crate) enum BackupError {
     IntegrityCheck(String),
 }
 
-/// Returns the database file for a `SQLite` URL, or `None` for a memory database.
-fn database_file(database_url: &str) -> Option<PathBuf> {
+/// The reason why the app writes no copies.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+enum Disabled {
+    #[error("the database is in memory")]
+    Memory,
+    #[error("`file:` URI filenames are not supported")]
+    UriFilename,
+    #[error("the database URL cannot be parsed: {0}")]
+    Unparsable(String),
+}
+
+/// Returns the database file for a `SQLite` URL.
+///
+/// # Errors
+///
+/// Returns the reason when the URL has no plain database file.
+fn database_file(database_url: &str) -> Result<PathBuf, Disabled> {
     if database_url.contains(":memory:") || database_url.contains("mode=memory") {
-        return None;
+        return Err(Disabled::Memory);
     }
-    let options = SqliteConnectOptions::from_str(database_url).ok()?;
-    Some(options.get_filename().to_path_buf())
+    let options = SqliteConnectOptions::from_str(database_url)
+        .map_err(|error| Disabled::Unparsable(error.to_string()))?;
+    let file = options.get_filename();
+    // SQLite reads a `file:` name as a URI, not as a path.
+    if file.as_os_str().as_encoded_bytes().starts_with(b"file:") {
+        return Err(Disabled::UriFilename);
+    }
+    Ok(file.to_path_buf())
 }
 
 /// Returns the backup directory next to the database file.
@@ -223,11 +244,16 @@ fn is_temporary_name(name: &str) -> bool {
 
 /// Starts the backup task for a file database.
 ///
-/// Does nothing for a memory database. The task stops when the pool closes.
-/// A failure writes one log line and does not stop the task.
+/// Writes one log line and starts no task when the URL has no plain database
+/// file. The task stops when the pool closes. A failure writes one log line
+/// and does not stop the task.
 pub(crate) fn spawn(pool: SqlitePool, database_url: &str) {
-    let Some(database) = database_file(database_url) else {
-        return;
+    let database = match database_file(database_url) {
+        Ok(database) => database,
+        Err(reason) => {
+            eprintln!("database backups disabled: {reason}");
+            return;
+        }
     };
     let directory = backup_directory(&database);
     tokio::spawn(async move {
@@ -510,9 +536,29 @@ mod tests {
 
     #[test]
     fn memory_database_has_no_backup() {
-        assert_eq!(database_file("sqlite::memory:"), None);
-        assert_eq!(database_file("sqlite://:memory:"), None);
-        assert_eq!(database_file("sqlite://file.db?mode=memory"), None);
+        for url in [
+            "sqlite::memory:",
+            "sqlite://:memory:",
+            "sqlite://file.db?mode=memory",
+        ] {
+            assert_eq!(database_file(url), Err(Disabled::Memory), "{url}");
+        }
+    }
+
+    #[test]
+    fn uri_filename_and_unparsable_url_have_no_backup() {
+        assert_eq!(
+            database_file("sqlite:file:hoopline.db"),
+            Err(Disabled::UriFilename)
+        );
+        assert_eq!(
+            database_file("file:/data/hoopline.db"),
+            Err(Disabled::UriFilename)
+        );
+        assert!(matches!(
+            database_file("sqlite://hoopline.db?mode=sideways"),
+            Err(Disabled::Unparsable(_))
+        ));
     }
 
     #[test]
