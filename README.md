@@ -361,29 +361,38 @@ The included `Dockerfile` is production-ready for persistent SQLite at `/data/ho
 
 ## SQLite backup strategy
 
-Hoopline leaves the journal mode unchanged. New file databases use SQLite's default rollback journal (`DELETE`). An existing database set to WAL stays in WAL mode. Use the backup script rather than copying a live database file.
+Hoopline leaves the journal mode unchanged. New file databases use SQLite's default rollback journal (`DELETE`). An existing database set to WAL stays in WAL mode. Do not copy a live database file. A plain copy can be torn when the app writes during the copy.
 
-The backup script uses `sqlite3 .backup`. This is safe while the app runs. The script requires `sqlite3` and exits with status 1 if it is missing. The Docker image includes `sqlite3` and the script at `/app/scripts/backup-sqlite.sh`.
+### In-app copies
 
-Use the included script to write timestamped backups and prune old ones:
+Hostim archives the volume once per day at 18:27 UTC. The archive is a file copy, not a snapshot. Thus, the archived `hoopline.db` can be torn. To make sure that each archive contains a consistent database, the app writes its own copies:
+
+- **Where:** in the `backups` directory next to the database file. In production, this is `/data/backups`.
+- **When:** one copy for each two-hour UTC period. Periods start at even UTC hours. The name is `hoopline-YYYY-MM-DDTHH.db`, with the UTC date and start hour of the period, for example `hoopline-2026-12-03T18.db`. The app checks every minute. It writes the copy for the current period when the copy is missing, also directly after a start. Thus, the 18:00 copy exists before the 18:27 archive.
+- **Retention:** the app keeps the newest 8 copies (16 hours). It deletes only older files with this exact name pattern. It also deletes its own temporary files that are older than one day. It does not delete other files in the directory.
+- **Memory databases:** the app writes no copies for `sqlite::memory:`.
+
+The app writes each copy with `VACUUM INTO`. This command reads the database in one read transaction and takes no write lock. A write that commits during the copy waits until the copy ends. For a small database, this takes milliseconds. The app writes to a unique temporary file first. Then it runs `PRAGMA integrity_check` on the copy and renames the file to its final name. A rename does not expose a partial file. During a deploy, two app processes can write the same copy at the same time. This is safe because both copies are consistent. A failure removes the temporary file and writes one `database backup failed` line to the log. The app then retries after 10 minutes. A failure does not stop the app or game creation.
+
+### Manual backup script
+
+`scripts/backup-sqlite.sh` remains for manual backups. No scheduled job runs it. The script uses `sqlite3 .backup`. This is safe while the app runs. The script requires `sqlite3` and exits with status 1 if it is missing. The Docker image includes `sqlite3` and the script at `/app/scripts/backup-sqlite.sh`.
 
 ```sh
 ./scripts/backup-sqlite.sh /data/hoopline.db /data/backups
 ```
 
-Recommended cron (every 6 hours):
+The script writes `hoopline-<timestamp>.db` files. The in-app retention does not delete these files. The script deletes `hoopline-*.db` files that are older than `RETENTION_DAYS` (default 14 days).
 
-```cron
-0 */6 * * * /app/scripts/backup-sqlite.sh /data/hoopline.db /data/backups
-```
+### Restore a backup
 
-To restore a backup:
-
-1. Stop the app.
-2. Move the old database and any `-journal`, `-wal`, or `-shm` files together to a separate directory.
-3. Copy the backup to `hoopline.db`.
-4. Start the app.
+1. Stop the app. Make sure that no other app process uses the volume, for example during a deploy.
+2. Optional: move the current `hoopline.db` to a separate directory to keep it.
+3. Copy the backup over `hoopline.db`.
+4. Delete `hoopline.db-journal` if it exists. A journal from the old database can damage the restored database.
+5. Start the app.
 
 ```sh
-cp /data/backups/hoopline-<timestamp>.db /data/hoopline.db
+cp /data/backups/hoopline-YYYY-MM-DDTHH.db /data/hoopline.db
+rm -f /data/hoopline.db-journal
 ```
