@@ -367,6 +367,19 @@ A database created by the old migrations cannot be used with this version.
 The app does not start, because SQLx finds applied migrations that no longer
 exist. Start with a new, empty database. For local development, stop the app
 and delete `tmp/hoopline.db`.
+
+To reset a production database:
+
+1. Stop the app.
+2. Move `hoopline.db` and any `hoopline.db-journal`, `hoopline.db-wal`, or
+   `hoopline.db-shm` files together to a separate directory. A remaining
+   `-wal` or `-journal` file can change the new database.
+3. Start the new release. It creates a new, empty `hoopline.db`.
+
+A backup made before the squash has the old schema. This version cannot open
+it. To restore it, deploy a release built from a commit before the squash, for
+example `64e5991`, and restore the backup there.
+
 Add schema changes as new migrations (`002_...`). Do not change an applied
 migration.
 
