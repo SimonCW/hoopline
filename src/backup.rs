@@ -59,6 +59,35 @@ impl Bucket {
     }
 }
 
+/// Decides when the background task runs a backup check.
+#[derive(Debug, Default)]
+struct Schedule {
+    /// The last period with a copy.
+    done_for: Option<Bucket>,
+    /// The earliest time for the next attempt after a failure.
+    retry_after: Option<DateTime<Utc>>,
+}
+
+impl Schedule {
+    /// Returns true when the period of `now` has no copy and no retry delay applies.
+    fn due(&self, now: DateTime<Utc>) -> bool {
+        self.done_for != Some(Bucket::containing(now))
+            && self.retry_after.is_none_or(|time| now >= time)
+    }
+
+    /// Records that the period of `now` has a copy.
+    fn succeeded(&mut self, now: DateTime<Utc>) {
+        self.done_for = Some(Bucket::containing(now));
+        self.retry_after = None;
+    }
+
+    /// Records a failed attempt. The next attempt waits for [`RETRY_DELAY`],
+    /// also when a new period starts.
+    fn failed(&mut self, now: DateTime<Utc>) {
+        self.retry_after = Some(now + RETRY_DELAY);
+    }
+}
+
 /// The result of one backup check.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
@@ -125,17 +154,14 @@ pub(crate) fn spawn(pool: SqlitePool, database_url: &str) {
     tokio::spawn(async move {
         let mut timer = tokio::time::interval(CHECK_INTERVAL);
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut done_for: Option<Bucket> = None;
-        let mut retry_after: Option<DateTime<Utc>> = None;
+        let mut schedule = Schedule::default();
         loop {
             timer.tick().await;
             if pool.is_closed() {
                 break;
             }
             let now = clock::now();
-            if done_for == Some(Bucket::containing(now))
-                || retry_after.is_some_and(|time| now < time)
-            {
+            if !schedule.due(now) {
                 continue;
             }
             match run(&pool, &directory, now).await {
@@ -144,20 +170,18 @@ pub(crate) fn spawn(pool: SqlitePool, database_url: &str) {
                         "database backup written: {}; removed {removed} old files",
                         path.display()
                     );
-                    done_for = Some(Bucket::containing(now));
-                    retry_after = None;
+                    schedule.succeeded(now);
                 }
                 Ok(Outcome::AlreadyPresent { path, removed }) => {
                     eprintln!(
                         "database backup already present: {}; removed {removed} old files",
                         path.display()
                     );
-                    done_for = Some(Bucket::containing(now));
-                    retry_after = None;
+                    schedule.succeeded(now);
                 }
                 Err(error) => {
                     eprintln!("database backup failed; will retry in ten minutes: {error}");
-                    retry_after = Some(now + RETRY_DELAY);
+                    schedule.failed(now);
                 }
             }
         }
@@ -404,6 +428,51 @@ mod tests {
             assert_eq!(bucket.file_name(), name, "{now}");
             assert_eq!(Bucket::from_file_name(name), Some(bucket), "{name}");
         }
+    }
+
+    #[test]
+    fn first_check_is_due() {
+        assert!(Schedule::default().due(at("2026-12-03T05:12:00Z")));
+    }
+
+    #[test]
+    fn success_skips_the_rest_of_the_bucket() {
+        let mut schedule = Schedule::default();
+        schedule.succeeded(at("2026-12-03T18:00:00Z"));
+
+        assert!(!schedule.due(at("2026-12-03T18:01:00Z")));
+        assert!(!schedule.due(at("2026-12-03T19:59:59Z")));
+        assert!(schedule.due(at("2026-12-03T20:00:00Z")));
+    }
+
+    #[test]
+    fn failure_waits_for_the_retry_delay() {
+        let mut schedule = Schedule::default();
+        schedule.failed(at("2026-12-03T18:00:00Z"));
+
+        assert!(!schedule.due(at("2026-12-03T18:09:59Z")));
+        assert!(schedule.due(at("2026-12-03T18:10:00Z")));
+    }
+
+    #[test]
+    fn failure_late_in_a_bucket_delays_the_next_bucket() {
+        let mut schedule = Schedule::default();
+        schedule.succeeded(at("2026-12-03T18:00:00Z"));
+        schedule.failed(at("2026-12-03T19:55:00Z"));
+
+        assert!(!schedule.due(at("2026-12-03T20:00:00Z")));
+        assert!(!schedule.due(at("2026-12-03T20:04:59Z")));
+        assert!(schedule.due(at("2026-12-03T20:05:00Z")));
+    }
+
+    #[test]
+    fn success_after_a_retry_clears_the_delay() {
+        let mut schedule = Schedule::default();
+        schedule.failed(at("2026-12-03T19:55:00Z"));
+        schedule.succeeded(at("2026-12-03T20:05:00Z"));
+
+        assert!(!schedule.due(at("2026-12-03T21:59:00Z")));
+        assert!(schedule.due(at("2026-12-03T22:00:00Z")));
     }
 
     #[test]
