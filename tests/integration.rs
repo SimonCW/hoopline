@@ -11,15 +11,51 @@ async fn response_body_string(response: axum::response::Response) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
+/// Ten members and three games on fixed future dates, so that booking tests do
+/// not depend on the current weekday. The games have no schedule.
+const FIXTURE: &str = "
+INSERT INTO users (id, name, is_admin) VALUES
+    (1, 'Alex', 1),
+    (2, 'Ben', 0),
+    (3, 'Chris', 0),
+    (4, 'Dani', 0),
+    (5, 'Eli', 0),
+    (6, 'Farid', 0),
+    (7, 'Gio', 0),
+    (8, 'Hana', 0),
+    (9, 'Ira', 0),
+    (10, 'Jamali', 0);
+
+INSERT INTO slots (id, datetime, venue, max_players, max_waitlist) VALUES
+    (1, '2099-01-05T19:00:00Z', 'Luisenschule', 15, 5),
+    (2, '2099-01-06T19:00:00Z', 'Ceci', 15, 5),
+    (3, '2099-01-08T19:00:00Z', 'Diesterweg', 15, 5);
+
+INSERT INTO bookings (slot_id, user_id, position, is_waitlist) VALUES
+    (1, 1, 1, 0),
+    (1, 2, 2, 0),
+    (1, 3, 3, 0),
+    (1, 4, 4, 0),
+    (1, 5, 5, 0),
+    (1, 6, 6, 0),
+    (2, 9, 1, 0),
+    (2, 10, 2, 0),
+    (2, 1, 3, 0),
+    (2, 2, 4, 0),
+    (2, 3, 5, 0),
+    (2, 4, 6, 0),
+    (2, 5, 7, 0),
+    (2, 6, 8, 0),
+    (3, 8, 1, 0),
+    (3, 9, 2, 0),
+    (3, 10, 3, 0),
+    (3, 1, 4, 0),
+    (3, 2, 5, 0);
+";
+
 async fn test_pool() -> sqlx::SqlitePool {
     let pool = db::init_pool("sqlite::memory:").await.unwrap();
-    // Keep the historical migration data as a deterministic test fixture.
-    let migration = include_str!("../migrations/001_initial.sql");
-    let fixture = &migration[migration.find("INSERT INTO users").unwrap()..];
-    sqlx::raw_sql(fixture).execute(&pool).await.unwrap();
-    // Fixed future dates keep booking tests independent of the current weekday.
-    sqlx::query("UPDATE slots SET datetime = CASE id WHEN 1 THEN '2099-01-05T19:00:00Z' WHEN 2 THEN '2099-01-06T19:00:00Z' ELSE '2099-01-08T19:00:00Z' END")
-        .execute(&pool).await.unwrap();
+    sqlx::raw_sql(FIXTURE).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO admin_sessions VALUES ('test-session', 1, unixepoch() + 3600)")
         .execute(&pool)
         .await

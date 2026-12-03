@@ -386,21 +386,7 @@ pub async fn init_pool(database_url: &str) -> Result<SqlitePool, sqlx::Error> {
     sqlx::query("PRAGMA foreign_keys = ON;")
         .execute(&pool)
         .await?;
-    let new_database: bool = sqlx::query_scalar(
-        "SELECT NOT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations')",
-    )
-    .fetch_one(&pool)
-    .await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
-    if new_database {
-        let mut tx = pool.begin().await?;
-        sqlx::query("DELETE FROM bookings")
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("DELETE FROM slots").execute(&mut *tx).await?;
-        sqlx::query("DELETE FROM users").execute(&mut *tx).await?;
-        tx.commit().await?;
-    }
 
     Ok(pool)
 }
@@ -1554,120 +1540,82 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tuesday_games_last_105_minutes_unless_an_admin_chose_a_length() {
+    async fn new_database_has_the_recurring_schedules_and_release_time() {
         let pool = init_pool("sqlite::memory:").await.unwrap();
-        // Migration 018 already ran on the seeded schedules.
-        let lengths: Vec<(i64, i64)> = sqlx::query_as(
-            "SELECT weekday, duration_minutes FROM slot_schedules WHERE time_local = '20:00' ORDER BY weekday",
+        let schedules: Vec<(i64, String, String, i64, i64, i64, bool)> = sqlx::query_as(
+            "SELECT weekday, time_local, venue, duration_minutes, max_players, max_waitlist, is_active
+             FROM slot_schedules ORDER BY weekday",
         )
         .fetch_all(&pool)
         .await
         .unwrap();
-        assert_eq!(lengths, vec![(1, 120), (2, 105), (4, 120)]);
-
-        // Run it again on games, as on a database that already had games.
-        let tuesday: i64 = sqlx::query_scalar(
-            "SELECT id FROM slot_schedules WHERE weekday = 2 AND time_local = '20:00'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        let monday: i64 = sqlx::query_scalar(
-            "SELECT id FROM slot_schedules WHERE weekday = 1 AND time_local = '20:00'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        // An admin already set this Tuesday schedule to 90 minutes.
-        let custom: i64 = sqlx::query_scalar(
-            "INSERT INTO slot_schedules (weekday, time_local, venue, duration_minutes)
-             VALUES (2, '20:00', 'Hall', 90) RETURNING id",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO slots (id, datetime, venue, schedule_id, occurrence_date, is_override, duration_minutes) VALUES
-             (101, '2099-01-06T19:00:00Z', 'Ceci', ?1, '2099-01-06', 0, 120),
-             (102, '2099-01-13T19:00:00Z', 'Ceci', ?1, '2099-01-13', 1, 120),
-             (103, '2099-01-20T19:00:00Z', 'Ceci', ?1, '2099-01-20', 0, 90),
-             (104, '2099-01-05T19:00:00Z', 'Luisenschule', ?2, '2099-01-05', 0, 120),
-             (105, '2099-01-27T19:00:00Z', 'Hall', ?3, '2099-01-27', 0, 120),
-             (106, '2099-01-28T19:00:00Z', 'Ceci', ?1, '2099-01-28', 0, 120)",
-        )
-        .bind(tuesday)
-        .bind(monday)
-        .bind(custom)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::raw_sql(include_str!("../migrations/018_tuesday_length.sql"))
-            .execute(&pool)
-            .await
-            .unwrap();
-        let games: Vec<(i64, i64)> = sqlx::query_as(
-            "SELECT id, duration_minutes FROM slots WHERE id BETWEEN 101 AND 106 ORDER BY id",
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-        // Only the unedited Tuesday game of a 105-minute schedule changes. An edited
-        // game, a custom game length, a Monday game, a game of a 90-minute schedule
-        // and a game that is not on a Tuesday stay as they are.
+        // Monday 20:00-22:00, Tuesday 20:00-21:45 and Thursday 20:00-22:00.
         assert_eq!(
-            games,
+            schedules,
             vec![
-                (101, 105),
-                (102, 120),
-                (103, 90),
-                (104, 120),
-                (105, 120),
-                (106, 120)
+                (1, "20:00".into(), "Ceci 2".into(), 120, 15, 5, true),
+                (2, "20:00".into(), "Ceci".into(), 105, 15, 5, true),
+                (4, "20:00".into(), "Diesterweg".into(), 120, 15, 5, true),
             ]
         );
-    }
-
-    #[tokio::test]
-    async fn ceci_2_spellings_are_renamed() {
-        let pool = init_pool("sqlite::memory:").await.unwrap();
-        let schedule: i64 = sqlx::query_scalar(
-            "INSERT INTO slot_schedules (weekday, time_local, venue) VALUES (1, '21:00', 'CECI2') RETURNING id",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO slots (id, datetime, venue, schedule_id) VALUES
-             (201, '2099-01-05T19:00:00Z', 'CECI2', ?1),
-             (202, '2099-01-12T19:00:00Z', 'Ceci2', ?1),
-             (203, '2099-01-06T19:00:00Z', 'Ceci', NULL)",
-        )
-        .bind(schedule)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::raw_sql(include_str!("../migrations/019_rename_ceci_2.sql"))
-            .execute(&pool)
-            .await
-            .unwrap();
-        let venue: String = sqlx::query_scalar("SELECT venue FROM slot_schedules WHERE id = ?")
-            .bind(schedule)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(venue, "Ceci 2");
-        let games: Vec<(i64, String)> =
-            sqlx::query_as("SELECT id, venue FROM slots WHERE id >= 201 ORDER BY id")
+        let map_urls: Vec<(i64, String)> =
+            sqlx::query_as("SELECT weekday, map_url FROM slot_schedules ORDER BY weekday")
                 .fetch_all(&pool)
                 .await
                 .unwrap();
-        // "Ceci" is a different location and keeps its name.
+        // Ceci 2 has no map link yet. Ceci and Diesterweg keep their links.
+        assert_eq!(
+            map_urls,
+            vec![
+                (1, String::new()),
+                (
+                    2,
+                    "https://www.google.com/maps/search/?api=1&query=Ceciliengymnasium+Halle+1%2C+Niederm%C3%BChlenkamp+5%2C+33604+Bielefeld".into()
+                ),
+                (
+                    4,
+                    "https://www.google.com/maps/search/?api=1&query=Diesterwegschule%2C+Rohrteichstra%C3%9Fe+73%2C+33602+Bielefeld".into()
+                ),
+            ]
+        );
+        let release: (String, i64) =
+            sqlx::query_as("SELECT sunday_release_time, revision FROM schedule_settings")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(release, ("19:00".into(), 0));
+
+        // Generated games take the venue, the local time and the length of their schedule.
+        let now = Utc.with_ymd_and_hms(2030, 1, 6, 18, 30, 0).unwrap();
+        assert!(create_upcoming_slots(&pool, now).await.unwrap() > 0);
+        let games: Vec<(String, String, String, i64)> = sqlx::query_as(
+            "SELECT occurrence_date, datetime, venue, duration_minutes FROM slots
+             WHERE occurrence_date BETWEEN '2030-01-07' AND '2030-01-13' ORDER BY occurrence_date",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
         assert_eq!(
             games,
             vec![
-                (201, "Ceci 2".into()),
-                (202, "Ceci 2".into()),
-                (203, "Ceci".into())
+                (
+                    "2030-01-07".into(),
+                    "2030-01-07T19:00:00Z".into(),
+                    "Ceci 2".into(),
+                    120
+                ),
+                (
+                    "2030-01-08".into(),
+                    "2030-01-08T19:00:00Z".into(),
+                    "Ceci".into(),
+                    105
+                ),
+                (
+                    "2030-01-10".into(),
+                    "2030-01-10T19:00:00Z".into(),
+                    "Diesterweg".into(),
+                    120
+                ),
             ]
         );
     }
@@ -1913,6 +1861,15 @@ mod tests {
     #[tokio::test]
     async fn new_database_has_no_players_or_bookings() {
         let pool = init_pool("sqlite::memory:").await.unwrap();
+        // The migration creates no members, games or bookings.
+        for table in ["users", "slots", "bookings"] {
+            let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(count, 0, "{table}");
+        }
+        // Generation adds games, but no members or bookings.
         create_upcoming_slots(&pool, Utc::now()).await.unwrap();
         for table in ["users", "bookings"] {
             let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
@@ -2168,7 +2125,7 @@ mod tests {
                 .with_timezone(&Utc);
             create_upcoming_slots(&pool, now).await.unwrap();
             let dates: Vec<String> =
-                sqlx::query_scalar("SELECT datetime FROM slots WHERE venue = 'Luisenschule'")
+                sqlx::query_scalar("SELECT datetime FROM slots WHERE venue = 'Ceci 2'")
                     .fetch_all(&pool)
                     .await
                     .unwrap();
@@ -2185,7 +2142,7 @@ mod tests {
             .await
             .unwrap();
         sqlx::query(
-            "INSERT INTO slots (datetime, venue) VALUES ('2030-03-25T20:00:00Z', 'Luisenschule')",
+            "INSERT INTO slots (datetime, venue) VALUES ('2030-03-25T20:00:00Z', 'Ceci 2')",
         )
         .execute(&pool)
         .await
@@ -2194,8 +2151,12 @@ mod tests {
             .execute(&pool).await.unwrap();
         let now = Utc.with_ymd_and_hms(2030, 3, 25, 12, 0, 0).unwrap();
         create_upcoming_slots(&pool, now).await.unwrap();
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM slots WHERE venue = 'Luisenschule' AND date(datetime) = '2030-03-25'")
-            .fetch_one(&pool).await.unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM slots WHERE venue = 'Ceci 2' AND date(datetime) = '2030-03-25'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(count, 1);
         let bookings: i64 = sqlx::query_scalar("SELECT count(*) FROM bookings b JOIN slots s ON b.slot_id = s.id WHERE s.datetime = '2030-03-25T20:00:00Z'")
             .fetch_one(&pool).await.unwrap();
