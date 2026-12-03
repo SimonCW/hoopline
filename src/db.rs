@@ -1627,6 +1627,51 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn ceci_2_spellings_are_renamed() {
+        let pool = init_pool("sqlite::memory:").await.unwrap();
+        let schedule: i64 = sqlx::query_scalar(
+            "INSERT INTO slot_schedules (weekday, time_local, venue) VALUES (1, '21:00', 'CECI2') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO slots (id, datetime, venue, schedule_id) VALUES
+             (201, '2099-01-05T19:00:00Z', 'CECI2', ?1),
+             (202, '2099-01-12T19:00:00Z', 'Ceci2', ?1),
+             (203, '2099-01-06T19:00:00Z', 'Ceci', NULL)",
+        )
+        .bind(schedule)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::raw_sql(include_str!("../migrations/019_rename_ceci_2.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let venue: String = sqlx::query_scalar("SELECT venue FROM slot_schedules WHERE id = ?")
+            .bind(schedule)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(venue, "Ceci 2");
+        let games: Vec<(i64, String)> =
+            sqlx::query_as("SELECT id, venue FROM slots WHERE id >= 201 ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        // "Ceci" is a different location and keeps its name.
+        assert_eq!(
+            games,
+            vec![
+                (201, "Ceci 2".into()),
+                (202, "Ceci 2".into()),
+                (203, "Ceci".into())
+            ]
+        );
+    }
+
     async fn promotion_fixture() -> sqlx::SqlitePool {
         let pool = init_pool("sqlite::memory:").await.unwrap();
         sqlx::raw_sql(
