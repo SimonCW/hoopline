@@ -13,6 +13,15 @@ if [ "$(id -u)" -eq 0 ]; then
         exit 1
     fi
 
+    # The app writes database copies here. A problem only disables the
+    # copies, so it does not stop the app.
+    if ! { mkdir -p /data/backups && chown appuser:appuser /data/backups; }; then
+        echo "warning: could not prepare /data/backups for appuser; checking write access" >&2
+    fi
+    if ! gosu appuser test -w /data/backups; then
+        echo "warning: /data/backups is not writable by appuser (uid 10001); database backups will fail" >&2
+    fi
+
     exec gosu appuser "$@"
 fi
 
