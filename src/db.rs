@@ -1563,11 +1563,11 @@ mod tests {
                 .fetch_all(&pool)
                 .await
                 .unwrap();
-        // Ceci 2 has no map link yet. Ceci and Diesterweg keep their links.
+        // Migration 002 adds the Ceci 2 link. Ceci and Diesterweg keep their links.
         assert_eq!(
             map_urls,
             vec![
-                (1, String::new()),
+                (1, "https://maps.app.goo.gl/zeZXyWr8bHDot9Qg6".into()),
                 (
                     2,
                     "https://www.google.com/maps/search/?api=1&query=Ceciliengymnasium+Halle+1%2C+Niederm%C3%BChlenkamp+5%2C+33604+Bielefeld".into()
@@ -1616,6 +1616,38 @@ mod tests {
                     "Diesterweg".into(),
                     120
                 ),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn ceci_2_games_without_a_link_get_the_map_link() {
+        let pool = init_pool("sqlite::memory:").await.unwrap();
+        // Games that existed before migration 002, as on the running apps.
+        sqlx::raw_sql(
+            "INSERT INTO slots (id, datetime, venue, map_url) VALUES
+             (301, '2099-01-05T19:00:00Z', 'Ceci 2', ''),
+             (302, '2099-01-12T19:00:00Z', 'Ceci 2', 'https://example.com/admin-choice'),
+             (303, '2099-01-06T19:00:00Z', 'Ceci', '')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::raw_sql(include_str!("../migrations/002_ceci_2_map_link.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let links: Vec<(i64, String)> =
+            sqlx::query_as("SELECT id, map_url FROM slots WHERE id >= 301 ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            links,
+            vec![
+                (301, "https://maps.app.goo.gl/zeZXyWr8bHDot9Qg6".into()),
+                (302, "https://example.com/admin-choice".into()),
+                (303, String::new()),
             ]
         );
     }
