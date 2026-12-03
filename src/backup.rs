@@ -88,13 +88,92 @@ impl Schedule {
     }
 }
 
-/// The result of one backup check.
+/// The state of the copy for the current period after a backup check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CopyStatus {
+    /// This check wrote the copy.
+    Written,
+    /// The copy was already present. This check did not change it.
+    AlreadyPresent,
+}
+
+/// The result of the retention step. Retention is best effort.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Retention {
+    /// The number of removed files.
+    removed: usize,
+    /// Names of copies for a period after the current period. Retention
+    /// keeps them and does not count them.
+    future: Vec<String>,
+    /// One message for each failed file operation.
+    errors: Vec<String>,
+}
+
+impl Retention {
+    fn remove(&mut self, remove: fn(&Path) -> std::io::Result<()>, path: &Path) {
+        match remove(path) {
+            Ok(()) => self.removed += 1,
+            // Another process removed the same file first.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => self.error(path, &error),
+        }
+    }
+
+    fn error(&mut self, path: &Path, error: &dyn std::fmt::Display) {
+        self.errors.push(format!("{}: {error}", path.display()));
+    }
+}
+
+/// The result of one successful backup check.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Outcome {
-    /// This call wrote the copy and removed `removed` old files.
-    Written { path: PathBuf, removed: usize },
-    /// The copy was already present. This call did not change it.
-    AlreadyPresent { path: PathBuf, removed: usize },
+pub(crate) struct Outcome {
+    path: PathBuf,
+    copy: CopyStatus,
+    retention: Retention,
+}
+
+impl Outcome {
+    /// Writes one log line, and one more line for each kind of retention problem.
+    fn log(&self) {
+        let status = match self.copy {
+            CopyStatus::Written => "written",
+            CopyStatus::AlreadyPresent => "already present",
+        };
+        eprintln!(
+            "database backup {status}: {}; removed {} old files",
+            self.path.display(),
+            self.retention.removed
+        );
+        if !self.retention.errors.is_empty() {
+            eprintln!(
+                "database backup retention could not remove {} files: {}",
+                self.retention.errors.len(),
+                self.retention.errors.join("; ")
+            );
+        }
+        if !self.retention.future.is_empty() {
+            eprintln!(
+                "warning: database backups are dated after the current period; check the clock; retention keeps them: {}",
+                self.retention.future.join(", ")
+            );
+        }
+    }
+}
+
+/// Replaceable file steps. Tests use them to make a step fail.
+#[derive(Clone, Copy)]
+struct Hooks {
+    /// Runs after `VACUUM INTO` and before the integrity check.
+    before_check: fn(&Path) -> std::io::Result<()>,
+    /// Removes one file during retention.
+    remove: fn(&Path) -> std::io::Result<()>,
+}
+
+impl Hooks {
+    const PRODUCTION: Self = Self {
+        before_check: |_| Ok(()),
+        remove: |path| std::fs::remove_file(path),
+    };
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -165,18 +244,8 @@ pub(crate) fn spawn(pool: SqlitePool, database_url: &str) {
                 continue;
             }
             match run(&pool, &directory, now).await {
-                Ok(Outcome::Written { path, removed }) => {
-                    eprintln!(
-                        "database backup written: {}; removed {removed} old files",
-                        path.display()
-                    );
-                    schedule.succeeded(now);
-                }
-                Ok(Outcome::AlreadyPresent { path, removed }) => {
-                    eprintln!(
-                        "database backup already present: {}; removed {removed} old files",
-                        path.display()
-                    );
+                Ok(outcome) => {
+                    outcome.log();
                     schedule.succeeded(now);
                 }
                 Err(error) => {
@@ -191,6 +260,8 @@ pub(crate) fn spawn(pool: SqlitePool, database_url: &str) {
 /// Writes the copy for the period of `now` if it is missing, then removes old
 /// files.
 ///
+/// Retention problems do not cause an error. [`Outcome`] reports them.
+///
 /// # Errors
 ///
 /// Returns an error when a file operation, `VACUUM INTO`, or the integrity
@@ -200,75 +271,116 @@ pub(crate) async fn run(
     directory: &Path,
     now: DateTime<Utc>,
 ) -> Result<Outcome, BackupError> {
-    let path = directory.join(Bucket::containing(now).file_name());
+    run_with(pool, directory, now, Hooks::PRODUCTION).await
+}
+
+async fn run_with(
+    pool: &SqlitePool,
+    directory: &Path,
+    now: DateTime<Utc>,
+    hooks: Hooks,
+) -> Result<Outcome, BackupError> {
+    let current = Bucket::containing(now);
+    let path = directory.join(current.file_name());
     tokio::fs::create_dir_all(directory).await?;
-    let present = tokio::fs::try_exists(&path).await?;
-    if !present {
-        write_copy(pool, &path, |_| Ok(())).await?;
-    }
-    let directory = directory.to_path_buf();
-    let removed =
-        tokio::task::spawn_blocking(move || prune(&directory, std::time::SystemTime::now()))
-            .await
-            .map_err(std::io::Error::other)??;
-    Ok(if present {
-        Outcome::AlreadyPresent { path, removed }
+    let copy = if tokio::fs::try_exists(&path).await? {
+        CopyStatus::AlreadyPresent
     } else {
-        Outcome::Written { path, removed }
+        write_copy(pool, &path, hooks.before_check).await?;
+        CopyStatus::Written
+    };
+    let owned_directory = directory.to_path_buf();
+    let retention = tokio::task::spawn_blocking(move || {
+        prune(
+            &owned_directory,
+            current,
+            std::time::SystemTime::now(),
+            hooks.remove,
+        )
+    })
+    .await
+    .unwrap_or_else(|error| {
+        let mut retention = Retention::default();
+        retention.error(directory, &error);
+        retention
+    });
+    Ok(Outcome {
+        path,
+        copy,
+        retention,
     })
 }
 
-/// Keeps the newest copies and removes stale temporary files.
+/// Keeps the newest copies up to `current` and removes stale temporary files.
 ///
-/// Leaves all other files unchanged. Returns the number of removed files.
-///
-/// # Errors
-///
-/// Returns an error when the directory cannot be read or a file cannot be
-/// removed.
-fn prune(directory: &Path, now: std::time::SystemTime) -> std::io::Result<usize> {
-    let mut copies = Vec::new();
-    let mut removed = 0;
-    for entry in std::fs::read_dir(directory)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_file() {
-            continue;
+/// Leaves all other files unchanged. Continues after a failed file operation
+/// and reports it in [`Retention::errors`].
+fn prune(
+    directory: &Path,
+    current: Bucket,
+    now: std::time::SystemTime,
+    remove: fn(&Path) -> std::io::Result<()>,
+) -> Retention {
+    let mut retention = Retention::default();
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) => {
+            retention.error(directory, &error);
+            return retention;
         }
+    };
+    let mut copies = Vec::new();
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                retention.error(directory, &error);
+                continue;
+            }
+        };
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if let Some(bucket) = Bucket::from_file_name(&name) {
-            copies.push((bucket, entry.path()));
-        } else if is_temporary_name(&name) {
-            let modified = match entry.metadata().and_then(|metadata| metadata.modified()) {
-                Ok(modified) => modified,
-                // Another process removed or renamed the file.
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error),
-            };
-            if now
-                .duration_since(modified)
-                .is_ok_and(|age| age > STALE_TEMPORARY_AGE)
-            {
-                remove_if_present(&entry.path())?;
-                removed += 1;
+        let bucket = Bucket::from_file_name(&name);
+        if bucket.is_none() && !is_temporary_name(&name) {
+            continue;
+        }
+        match entry.file_type() {
+            Ok(kind) if kind.is_file() => {}
+            Ok(_) => continue,
+            Err(error) => {
+                retention.error(&entry.path(), &error);
+                continue;
             }
+        }
+        if let Some(bucket) = bucket {
+            if bucket > current {
+                retention.future.push(name);
+            } else {
+                copies.push((bucket, entry.path()));
+            }
+            continue;
+        }
+        match entry.metadata().and_then(|metadata| metadata.modified()) {
+            Ok(modified)
+                if now
+                    .duration_since(modified)
+                    .is_ok_and(|age| age > STALE_TEMPORARY_AGE) =>
+            {
+                retention.remove(remove, &entry.path());
+            }
+            Ok(_) => {}
+            // Another process removed or renamed the file.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => retention.error(&entry.path(), &error),
         }
     }
     copies.sort_unstable_by_key(|(bucket, _)| std::cmp::Reverse(*bucket));
     for (_, path) in copies.iter().skip(RETAINED_COPIES) {
-        remove_if_present(path)?;
-        removed += 1;
+        retention.remove(remove, path);
     }
-    Ok(removed)
-}
-
-/// Removes a file. Another process can remove the same file first.
-fn remove_if_present(path: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(path) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
+    retention.future.sort();
+    retention
 }
 
 /// Writes a verified copy to a unique temporary file, then renames it.
@@ -529,9 +641,17 @@ mod tests {
             .set_modified(now - Duration::from_hours(25))
             .unwrap();
 
-        let removed = prune(dir.path(), now).unwrap();
+        let current = Bucket(first.0 + TimeDelta::hours(2 * 9));
 
-        assert_eq!(removed, 3);
+        let retention = prune(dir.path(), current, now, Hooks::PRODUCTION.remove);
+
+        assert_eq!(
+            retention,
+            Retention {
+                removed: 3,
+                ..Retention::default()
+            }
+        );
         let mut expected: Vec<String> = (2..10)
             .map(name)
             .chain(unrelated.map(str::to_owned))
@@ -539,6 +659,77 @@ mod tests {
             .collect();
         expected.sort();
         assert_eq!(entries(dir.path()), expected);
+    }
+
+    #[test]
+    fn retention_keeps_and_reports_copies_after_the_current_bucket() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Bucket::containing(at("2026-12-03T00:00:00Z"));
+        let name = |index: i64| Bucket(first.0 + TimeDelta::hours(2 * index)).file_name();
+        for index in 0..10 {
+            std::fs::write(dir.path().join(name(index)), b"copy").unwrap();
+        }
+        // The clock went back to 14:00, so the 16:00 and 18:00 copies are in the future.
+        let current = Bucket(first.0 + TimeDelta::hours(14));
+
+        let retention = prune(
+            dir.path(),
+            current,
+            std::time::SystemTime::now(),
+            Hooks::PRODUCTION.remove,
+        );
+
+        assert_eq!(
+            retention,
+            Retention {
+                removed: 0,
+                future: vec![name(8), name(9)],
+                errors: Vec::new(),
+            }
+        );
+        assert_eq!(entries(dir.path()).len(), 10);
+    }
+
+    fn refuse_two_o_clock(path: &Path) -> std::io::Result<()> {
+        if path.to_string_lossy().ends_with("T02.db") {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        std::fs::remove_file(path)
+    }
+
+    #[tokio::test]
+    async fn retention_error_does_not_fail_the_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = file_pool(dir.path()).await;
+        let backups = dir.path().join("backups");
+        std::fs::create_dir(&backups).unwrap();
+        // Nine copies from 00:00 to 16:00. The 18:00 copy makes ten.
+        for hour in (0..=16).step_by(2) {
+            let name = format!("hoopline-2026-12-03T{hour:02}.db");
+            std::fs::write(backups.join(name), b"copy").unwrap();
+        }
+        let hooks = Hooks {
+            remove: refuse_two_o_clock,
+            ..Hooks::PRODUCTION
+        };
+
+        let outcome = run_with(&pool, &backups, at("2026-12-03T18:00:00Z"), hooks)
+            .await
+            .unwrap();
+
+        assert_eq!(outcome.copy, CopyStatus::Written);
+        assert_eq!(outcome.path, backups.join("hoopline-2026-12-03T18.db"));
+        assert_eq!(outcome.retention.removed, 1);
+        assert_eq!(outcome.retention.errors.len(), 1);
+        assert!(
+            outcome.retention.errors[0].contains("hoopline-2026-12-03T02.db"),
+            "{:?}",
+            outcome.retention.errors
+        );
+        let names = entries(&backups);
+        assert!(!names.contains(&"hoopline-2026-12-03T00.db".to_owned()));
+        assert!(names.contains(&"hoopline-2026-12-03T02.db".to_owned()));
+        assert_eq!(names.len(), 9);
     }
 
     #[tokio::test]
@@ -555,9 +746,10 @@ mod tests {
         let expected = backups.join("hoopline-2026-12-03T04.db");
         assert_eq!(
             outcome,
-            Outcome::Written {
+            Outcome {
                 path: expected.clone(),
-                removed: 0
+                copy: CopyStatus::Written,
+                retention: Retention::default(),
             }
         );
         assert_eq!(entries(&backups), ["hoopline-2026-12-03T04.db"]);
@@ -587,16 +779,18 @@ mod tests {
         let second = backups.join("hoopline-2026-12-03T18.db");
         assert_eq!(
             same,
-            Outcome::AlreadyPresent {
+            Outcome {
                 path: first.clone(),
-                removed: 0
+                copy: CopyStatus::AlreadyPresent,
+                retention: Retention::default(),
             }
         );
         assert_eq!(
             next,
-            Outcome::Written {
+            Outcome {
                 path: second.clone(),
-                removed: 0
+                copy: CopyStatus::Written,
+                retention: Retention::default(),
             }
         );
         assert_eq!(
