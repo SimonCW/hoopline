@@ -1,6 +1,7 @@
 mod activity;
 mod admin_schedule;
 mod assets;
+mod backup;
 mod brand;
 mod clock;
 pub mod db;
@@ -231,6 +232,7 @@ pub async fn app() -> Result<Router, AppError> {
             }
         }
     });
+    backup::spawn(pool.clone(), &database_url);
 
     Ok(app_with_push_config(pool, push_config, brand))
 }
