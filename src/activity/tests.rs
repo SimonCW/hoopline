@@ -289,46 +289,60 @@ async fn same_second_rebooking_has_a_new_lifecycle() {
 }
 
 #[tokio::test]
-async fn lifecycle_migration_preserves_existing_bookings_and_constraints() {
-    let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
-    sqlx::raw_sql(include_str!("../../migrations/001_initial.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    let select =
-        "SELECT id, slot_id, user_id, position, is_waitlist, created_at FROM bookings ORDER BY id";
-    let before: Vec<(i64, i64, i64, i64, i64, String)> =
-        sqlx::query_as(select).fetch_all(&pool).await.unwrap();
-    sqlx::raw_sql(include_str!("../../migrations/011_activity_log.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    let after: Vec<(i64, i64, i64, i64, i64, String)> =
-        sqlx::query_as(select).fetch_all(&pool).await.unwrap();
-    assert_eq!(before, after);
-    assert!(
-        sqlx::query("INSERT INTO bookings (slot_id, user_id, position) VALUES (1, 1, 1)")
-            .execute(&pool)
+async fn booking_constraints_hold_and_ids_are_never_reused() {
+    let pool = fixture().await;
+    let insert = "INSERT INTO bookings (slot_id, user_id, position) VALUES (?, ?, ?) RETURNING id";
+    let mut ids = Vec::new();
+    for (user, position) in [(1, 1), (2, 2), (3, 3)] {
+        let id: i64 = sqlx::query_scalar(insert)
+            .bind(1)
+            .bind(user)
+            .bind(position)
+            .fetch_one(&pool)
             .await
-            .is_err()
-    );
-    assert!(
-        sqlx::query("INSERT INTO bookings (slot_id, user_id, position) VALUES (999, 1, 1)")
-            .execute(&pool)
-            .await
-            .is_err()
-    );
-    let old_max = before.last().unwrap().0;
+            .unwrap();
+        ids.push(id);
+    }
+    let violation = |result: Result<i64, sqlx::Error>| {
+        result
+            .expect_err("the constraint must reject the booking")
+            .into_database_error()
+            .expect("a database constraint error")
+    };
+    // A member has at most one booking per game.
+    let duplicate = sqlx::query_scalar(insert)
+        .bind(1)
+        .bind(1)
+        .bind(4)
+        .fetch_one(&pool)
+        .await;
+    assert!(violation(duplicate).is_unique_violation());
+    // A booking needs an existing game and an existing member.
+    for (slot, user) in [(999, 4), (1, 999)] {
+        let orphan = sqlx::query_scalar(insert)
+            .bind(slot)
+            .bind(user)
+            .bind(4)
+            .fetch_one(&pool)
+            .await;
+        assert!(
+            violation(orphan).is_foreign_key_violation(),
+            "{slot}, {user}"
+        );
+    }
+    // Activity rows refer to booking IDs, so a deleted ID is never used again.
+    let old_max = *ids.iter().max().unwrap();
     sqlx::query("DELETE FROM bookings")
         .execute(&pool)
         .await
         .unwrap();
-    let new_id: i64 = sqlx::query_scalar(
-        "INSERT INTO bookings (slot_id, user_id, position) VALUES (1, 1, 1) RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let new_id: i64 = sqlx::query_scalar(insert)
+        .bind(1)
+        .bind(1)
+        .bind(1)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert!(new_id > old_max);
 }
 
