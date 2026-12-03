@@ -15,7 +15,7 @@ test('a player can book, refresh, and cancel in German without changing identity
   await page.getByRole('button', { name: 'Weiter', exact: true }).click();
 
   const card = page.locator('#slot-2');
-  await expect(card.getByRole('heading', { level: 3 })).toHaveText('Morgen · 20:00–22:00 Uhr');
+  await expect(card.getByRole('heading', { level: 3 })).toHaveText('Morgen · 20:00–22:00');
   await card.getByRole('button', { name: 'Anmelden', exact: true }).click();
   await expect(card.getByTestId('booking-status')).toHaveText('Dabei 🏀');
   await expect(page.locator('#announcements')).toHaveText(/Anmeldung gespeichert/);

@@ -1553,6 +1553,125 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn tuesday_games_last_105_minutes_unless_an_admin_chose_a_length() {
+        let pool = init_pool("sqlite::memory:").await.unwrap();
+        // Migration 018 already ran on the seeded schedules.
+        let lengths: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT weekday, duration_minutes FROM slot_schedules WHERE time_local = '20:00' ORDER BY weekday",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(lengths, vec![(1, 120), (2, 105), (4, 120)]);
+
+        // Run it again on games, as on a database that already had games.
+        let tuesday: i64 = sqlx::query_scalar(
+            "SELECT id FROM slot_schedules WHERE weekday = 2 AND time_local = '20:00'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let monday: i64 = sqlx::query_scalar(
+            "SELECT id FROM slot_schedules WHERE weekday = 1 AND time_local = '20:00'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        // An admin already set this Tuesday schedule to 90 minutes.
+        let custom: i64 = sqlx::query_scalar(
+            "INSERT INTO slot_schedules (weekday, time_local, venue, duration_minutes)
+             VALUES (2, '20:00', 'Hall', 90) RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO slots (id, datetime, venue, schedule_id, occurrence_date, is_override, duration_minutes) VALUES
+             (101, '2099-01-06T19:00:00Z', 'Ceci', ?1, '2099-01-06', 0, 120),
+             (102, '2099-01-13T19:00:00Z', 'Ceci', ?1, '2099-01-13', 1, 120),
+             (103, '2099-01-20T19:00:00Z', 'Ceci', ?1, '2099-01-20', 0, 90),
+             (104, '2099-01-05T19:00:00Z', 'Luisenschule', ?2, '2099-01-05', 0, 120),
+             (105, '2099-01-27T19:00:00Z', 'Hall', ?3, '2099-01-27', 0, 120),
+             (106, '2099-01-28T19:00:00Z', 'Ceci', ?1, '2099-01-28', 0, 120)",
+        )
+        .bind(tuesday)
+        .bind(monday)
+        .bind(custom)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::raw_sql(include_str!("../migrations/018_tuesday_length.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let games: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT id, duration_minutes FROM slots WHERE id BETWEEN 101 AND 106 ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        // Only the unedited Tuesday game of a 105-minute schedule changes. An edited
+        // game, a custom game length, a Monday game, a game of a 90-minute schedule
+        // and a game that is not on a Tuesday stay as they are.
+        assert_eq!(
+            games,
+            vec![
+                (101, 105),
+                (102, 120),
+                (103, 90),
+                (104, 120),
+                (105, 120),
+                (106, 120)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn ceci_2_spellings_are_renamed() {
+        let pool = init_pool("sqlite::memory:").await.unwrap();
+        let schedule: i64 = sqlx::query_scalar(
+            "INSERT INTO slot_schedules (weekday, time_local, venue) VALUES (1, '21:00', 'CECI2') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO slots (id, datetime, venue, schedule_id) VALUES
+             (201, '2099-01-05T19:00:00Z', 'CECI2', ?1),
+             (202, '2099-01-12T19:00:00Z', 'Ceci2', ?1),
+             (203, '2099-01-06T19:00:00Z', 'Ceci', NULL)",
+        )
+        .bind(schedule)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::raw_sql(include_str!("../migrations/019_rename_ceci_2.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let venue: String = sqlx::query_scalar("SELECT venue FROM slot_schedules WHERE id = ?")
+            .bind(schedule)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(venue, "Ceci 2");
+        let games: Vec<(i64, String)> =
+            sqlx::query_as("SELECT id, venue FROM slots WHERE id >= 201 ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        // "Ceci" is a different location and keeps its name.
+        assert_eq!(
+            games,
+            vec![
+                (201, "Ceci 2".into()),
+                (202, "Ceci 2".into()),
+                (203, "Ceci".into())
+            ]
+        );
+    }
+
     async fn promotion_fixture() -> sqlx::SqlitePool {
         let pool = init_pool("sqlite::memory:").await.unwrap();
         sqlx::raw_sql(

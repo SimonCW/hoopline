@@ -272,11 +272,11 @@ mod tests {
         let local = |value| slot(value).local_start().unwrap();
         assert_eq!(
             Locale::De.relative_time(local("2030-03-25T19:00:00Z"), None, now),
-            "Mo., 25.03.2030 · 20:00 Uhr"
+            "Mo., 25.03.2030 · 20:00"
         );
         assert_eq!(
             Locale::De.relative_time(local("2030-04-01T18:00:00Z"), None, now),
-            "Mo., 01.04.2030 · 20:00 Uhr"
+            "Mo., 01.04.2030 · 20:00"
         );
         let weeks = group_slots(vec![
             slot("2029-12-30T19:00:00Z"),
