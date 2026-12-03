@@ -151,8 +151,7 @@ impl Locale {
         };
         let same_year = date.year() == today.year();
         match (self, day) {
-            (Self::En, Some(day)) => format!("{day} · {clock}"),
-            (Self::De, Some(day)) => format!("{day} · {clock} Uhr"),
+            (_, Some(day)) => format!("{day} · {clock}"),
             // English days have no leading zero, for example "Mon, 7 Dec".
             (Self::En, None) if same_year => format!("{} · {clock}", time.format("%a, %-d %b")),
             (Self::En, None) => format!("{} · {clock}", time.format("%a, %-d %b %Y")),
@@ -163,7 +162,7 @@ impl Locale {
                 } else {
                     time.format("%d.%m.%Y")
                 };
-                format!("{}, {date} · {clock} Uhr", Self::german_weekday(time))
+                format!("{}, {date} · {clock}", Self::german_weekday(time))
             }
         }
     }
@@ -746,25 +745,21 @@ mod tests {
             .with_ymd_and_hms(2026, 12, 9, 22, 30, 0)
             .unwrap();
         let cases = [
-            (
-                berlin(2026, 12, 9, 20),
-                "Today · 20:00",
-                "Heute · 20:00 Uhr",
-            ),
+            (berlin(2026, 12, 9, 20), "Today · 20:00", "Heute · 20:00"),
             (
                 berlin(2026, 12, 10, 20),
                 "Tomorrow · 20:00",
-                "Morgen · 20:00 Uhr",
+                "Morgen · 20:00",
             ),
             (
                 berlin(2026, 12, 17, 20),
                 "Thu, 17 Dec · 20:00",
-                "Do., 17.12. · 20:00 Uhr",
+                "Do., 17.12. · 20:00",
             ),
             (
                 berlin(2027, 1, 4, 20),
                 "Mon, 4 Jan 2027 · 20:00",
-                "Mo., 04.01.2027 · 20:00 Uhr",
+                "Mo., 04.01.2027 · 20:00",
             ),
         ];
         for (time, english, german) in cases {
@@ -778,7 +773,7 @@ mod tests {
         );
         assert_eq!(
             Locale::De.relative_time(berlin(2026, 12, 9, 20), end, now),
-            "Heute · 20:00–21:45 Uhr"
+            "Heute · 20:00–21:45"
         );
         // 00:30 Berlin time on 10 December: Berlin midnight decides "today", not UTC midnight.
         let late = chrono::Utc
@@ -802,7 +797,7 @@ mod tests {
         );
         assert_eq!(
             Locale::De.absolute_time(berlin(2026, 12, 9, 20), None, now),
-            "Mi., 09.12. · 20:00 Uhr"
+            "Mi., 09.12. · 20:00"
         );
     }
 
@@ -825,7 +820,7 @@ mod tests {
         );
         assert_eq!(
             Locale::De.relative_time(berlin(2027, 3, 29, 20), None, spring),
-            "Morgen · 20:00 Uhr"
+            "Morgen · 20:00"
         );
         // 00:30 Berlin time (CEST) on 31 October 2027; clocks go back at 03:00.
         let autumn = chrono::Utc

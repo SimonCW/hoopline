@@ -1553,6 +1553,57 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn tuesday_games_last_105_minutes_unless_an_admin_chose_a_length() {
+        let pool = init_pool("sqlite::memory:").await.unwrap();
+        // Migration 018 already ran on the seeded schedules.
+        let lengths: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT weekday, duration_minutes FROM slot_schedules WHERE time_local = '20:00' ORDER BY weekday",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(lengths, vec![(1, 120), (2, 105), (4, 120)]);
+
+        // Run it again on games, as on a database that already had games.
+        let tuesday: i64 = sqlx::query_scalar(
+            "SELECT id FROM slot_schedules WHERE weekday = 2 AND time_local = '20:00'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let monday: i64 = sqlx::query_scalar(
+            "SELECT id FROM slot_schedules WHERE weekday = 1 AND time_local = '20:00'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO slots (id, datetime, venue, schedule_id, occurrence_date, is_override, duration_minutes) VALUES
+             (101, '2099-01-06T19:00:00Z', 'Ceci', ?1, '2099-01-06', 0, 120),
+             (102, '2099-01-13T19:00:00Z', 'Ceci', ?1, '2099-01-13', 1, 120),
+             (103, '2099-01-20T19:00:00Z', 'Ceci', ?1, '2099-01-20', 0, 90),
+             (104, '2099-01-05T19:00:00Z', 'Luisenschule', ?2, '2099-01-05', 0, 120)",
+        )
+        .bind(tuesday)
+        .bind(monday)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::raw_sql(include_str!("../migrations/018_tuesday_length.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let games: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT id, duration_minutes FROM slots WHERE id BETWEEN 101 AND 104 ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        // Unedited Tuesday game: 105. Edited game, custom length, Monday: unchanged.
+        assert_eq!(games, vec![(101, 105), (102, 120), (103, 90), (104, 120)]);
+    }
+
     async fn promotion_fixture() -> sqlx::SqlitePool {
         let pool = init_pool("sqlite::memory:").await.unwrap();
         sqlx::raw_sql(
