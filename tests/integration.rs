@@ -1162,7 +1162,15 @@ async fn schedule_changes_require_admin_and_preserve_existing_games() {
             .body(Body::from(body))
             .unwrap()
     };
-    let fields = "weekday=2&time_local=21%3A00&venue=Other&max_players=12&max_waitlist=4&is_active=on&revision=0";
+    // Data migrations can change the seeded revision, so read it.
+    let revision: i64 = sqlx::query_scalar("SELECT revision FROM slot_schedules WHERE id = 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let fields: &'static str = Box::leak(
+        format!("weekday=2&time_local=21%3A00&venue=Other&max_players=12&max_waitlist=4&is_active=on&revision={revision}")
+            .into_boxed_str(),
+    );
     assert_eq!(
         app.clone()
             .oneshot(request("user_id=2", "2", fields))
