@@ -1558,6 +1558,26 @@ mod tests {
                 (4, "20:00".into(), "Diesterweg".into(), 120, 15, 5, true),
             ]
         );
+        let map_urls: Vec<(i64, String)> =
+            sqlx::query_as("SELECT weekday, map_url FROM slot_schedules ORDER BY weekday")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        // Ceci 2 has no map link yet. Ceci and Diesterweg keep their links.
+        assert_eq!(
+            map_urls,
+            vec![
+                (1, String::new()),
+                (
+                    2,
+                    "https://www.google.com/maps/search/?api=1&query=Ceciliengymnasium+Halle+1%2C+Niederm%C3%BChlenkamp+5%2C+33604+Bielefeld".into()
+                ),
+                (
+                    4,
+                    "https://www.google.com/maps/search/?api=1&query=Diesterwegschule%2C+Rohrteichstra%C3%9Fe+73%2C+33602+Bielefeld".into()
+                ),
+            ]
+        );
         let release: (String, i64) =
             sqlx::query_as("SELECT sunday_release_time, revision FROM schedule_settings")
                 .fetch_one(&pool)
