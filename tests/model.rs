@@ -31,7 +31,6 @@ enum Action {
     Add(i64),
     Move { user: i64, up: bool },
     Remove(i64),
-    Promote(i64),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -49,8 +48,7 @@ fn steps() -> impl Strategy<Value = Step> {
             3 => user.clone().prop_map(Action::Add),
             2 => (user.clone(), any::<bool>())
                 .prop_map(|(user, up)| Action::Move { user, up }),
-            2 => user.clone().prop_map(Action::Remove),
-            2 => user.prop_map(Action::Promote),
+            2 => user.prop_map(Action::Remove),
         ],
         any::<bool>(),
     )
@@ -176,17 +174,6 @@ impl Model {
                 true
             }
             Action::Remove(user) => self.remove(user),
-            Action::Promote(user) => {
-                if self.players.len() >= self.max_players {
-                    return false;
-                }
-                let Some(index) = self.waitlist.iter().position(|id| *id == user) else {
-                    return false;
-                };
-                // An admin may select any waiter, not only the first.
-                self.players.push(self.waitlist.remove(index));
-                true
-            }
             Action::Signup(_) | Action::Cancel(_) => unreachable!(),
         }
     }
@@ -218,10 +205,6 @@ async fn execute(pool: &SqlitePool, step: Step, revision: i64) -> Outcome {
         ),
         Action::Remove(user) => (
             format!("/admin/slots/1/remove/{}", fixture_id(user)),
-            String::new(),
-        ),
-        Action::Promote(user) => (
-            format!("/admin/slots/1/promote/{}", fixture_id(user)),
             String::new(),
         ),
     };
@@ -377,7 +360,7 @@ proptest! {
 
 #[tokio::test]
 async fn explicit_admin_choices_and_reordered_cancellation() {
-    use Action::{Add, Cancel, Move, Promote, Remove, Signup};
+    use Action::{Add, Cancel, Move, Remove, Signup};
 
     let actions = [
         Add(1),    // A free place: member 1 becomes a player.
@@ -385,7 +368,7 @@ async fn explicit_admin_choices_and_reordered_cancellation() {
         Add(2),    // Member 2 joins the waitlist.
         Add(4),
         Move { user: 4, up: true },
-        Promote(2), // Rejected: the player list is full.
+        Move { user: 4, up: true }, // Rejected: member 4 is first.
         Signup(5),
         Move { user: 5, up: true },
         Cancel(3), // Promote the reordered first waiter, member 4.

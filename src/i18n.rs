@@ -287,13 +287,6 @@ impl Locale {
         }
     }
 
-    pub(crate) fn promote_member(self, name: &str) -> String {
-        match self {
-            Self::En => format!("Promote {name} to the player list"),
-            Self::De => format!("{name} auf die Spielerliste nachrücken lassen"),
-        }
-    }
-
     pub(crate) fn admin_login_help(self, name: &str) -> String {
         match self {
             Self::En => format!("Enter the admin password to open the admin UI as {name}."),
@@ -577,7 +570,6 @@ copybook! {
     up: "Up", "Nach oben";
     down: "Down", "Nach unten";
     confirm_remove_waiter: "Remove this waitlist member?", "Dieses Mitglied von der Warteliste entfernen?";
-    promote: "Promote", "Nachrücken lassen";
     waitlist_help: "First in line moves up automatically when a player cancels. Check your booking here. Promotion alerts depend on this device and may not arrive.", "Wird ein Platz frei, rückt die erste Person auf der Warteliste automatisch nach. Prüfe deine Anmeldung hier. Ob Benachrichtigungen ankommen, hängt von diesem Gerät ab.";
     admin_login: "Admin login", "Admin-Anmeldung";
     password: "Password", "Passwort";
@@ -622,7 +614,6 @@ copybook! {
     started: "Slot has started", "Spiel hat begonnen";
     booking_cancelled: "Booking cancelled. You are no longer on this list.", "Anmeldung zurückgezogen. Du stehst nicht mehr auf der Liste.";
     player_removed: "Player removed. The waitlist has been updated.", "Person entfernt. Die Warteliste wurde aktualisiert.";
-    waitlist_promoted: "Waitlist player promoted.", "Person von der Warteliste nachgerückt.";
     member_added_to_players: "Member added to the player list.", "Mitglied zur Spielerliste hinzugefügt.";
     member_added_to_waitlist: "Member added to the waitlist.", "Mitglied zur Warteliste hinzugefügt.";
     waitlist_updated: "Waitlist updated.", "Warteliste aktualisiert.";
@@ -863,13 +854,5 @@ mod tests {
     fn admin_roster_labels_name_the_member_in_both_languages() {
         assert_eq!(Locale::En.remove_member("Ana"), "Remove Ana");
         assert_eq!(Locale::De.remove_member("Ana"), "Ana entfernen");
-        assert_eq!(
-            Locale::En.promote_member("Ana"),
-            "Promote Ana to the player list"
-        );
-        assert_eq!(
-            Locale::De.promote_member("Ana"),
-            "Ana auf die Spielerliste nachrücken lassen"
-        );
     }
 }

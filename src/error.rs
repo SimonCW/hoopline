@@ -44,8 +44,6 @@ problems! {
     CancellationClosed: "This game has started. Cancellations are closed.", "Dieses Spiel hat begonnen. Du kannst deine Anmeldung nicht mehr zurückziehen.";
     NotSignedUp: "you are not signed up for this slot", "Du bist für dieses Spiel nicht angemeldet.";
     MemberNotSignedUp: "target user is not signed up for this slot", "Dieses Mitglied ist für dieses Spiel nicht angemeldet.";
-    TargetNotWaiting: "target user is not on this waitlist", "Dieses Mitglied steht nicht auf der Warteliste.";
-    PlayersFull: "player list is full; remove a player first", "Die Spielerliste ist voll. Entferne zuerst eine Person.";
     SelectedMemberMissing: "selected user does not exist", "Dieses Mitglied gibt es nicht.";
     BadName: "Enter a name with 1 to 64 characters. Do not use invisible characters.", "Gib einen Namen mit 1 bis 64 Zeichen ein. Verwende keine unsichtbaren Zeichen.";
     DuplicateName: "This name already exists. Choose your name from the list.", "Diesen Namen gibt es bereits. Wähle deinen Namen aus der Liste.";

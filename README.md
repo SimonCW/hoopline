@@ -83,9 +83,9 @@ Press `q` in Bacon to stop it.
   time the member opens the booking overview. Dismissal applies to that browser.
 - A member cancellation automatically promotes the first waitlist member. When
   configured, registered devices can receive a best-effort promotion alert.
-  An admin removal of a player and a manual admin promotion also queue this
-  alert for the promoted member. Other admin actions (add, reorder, game edit,
-  and cleared bookings) do not send alerts. Check the roster for the current
+  An admin removal of a player also queues this alert for the promoted member.
+  Other admin actions (add, reorder, game edit, and cleared bookings) do not
+  send alerts. Check the roster for the current
   booking.
 - New games open every Sunday at 19:00 Berlin time for the week starting eight days later. For example, Sunday 8 November opens 16–22 November. Renewal runs every minute. Admins can change the shared Sunday release time.
 - New schedule times use `Europe/Berlin`, including daylight-saving changes. Dates show local times without a time-zone label. Game cards show "Today" or "Tomorrow" for those Berlin dates and a short date otherwise. The year appears only for games outside the current Berlin year.
@@ -148,7 +148,7 @@ to another device, but does not prevent impersonation.
 
 - Every member can open **Admin UI** from the page footer and enter the shared admin password. A successful login adds `| Admin` to the selected name and opens admin mode. Admin mode shows an **Admin mode** bar above the games. Its **Leave Admin** button returns to member view and ends the admin session without changing bookings. The session also ends on logout or name change and expires after 12 hours.
 - Member name selection is still not authenticated. Admin actions require the separate admin session. Five failed password attempts temporarily block admin login for that member for 15 minutes. This limit does not prevent guessing across member names; use a strong password and external rate limiting.
-- Admins can add or remove members, reorder the waitlist, and promote a waiting member. **Add member** places the member like a member sign-up: on a free player place first, otherwise at the end of the waitlist. When both lists are full, the app rejects the add and changes nothing. To put someone on a full player list, add them (they join the waitlist), move them to the top of the waitlist, and remove a player. The app then promotes them. If needed, add the removed player again; they join the waitlist. Removing a player promotes the first waiting member. These roster controls also work for games that already started. The activity log records each admin roster change and game edit with the admin as actor.
+- Admins can add or remove members and reorder the waitlist. **Add member** places the member like a member sign-up: on a free player place first, otherwise at the end of the waitlist. When both lists are full, the app rejects the add and changes nothing. To put someone on a full player list, add them (they join the waitlist), move them to the top of the waitlist, and remove a player. The app then promotes them. If needed, add the removed player again; they join the waitlist. Removing a player promotes the first waiting member. These roster controls also work for games that already started. The activity log records each admin roster change and game edit with the admin as actor.
 - **Edit this game** changes one occurrence. When bookings exist and the time or location changes, the admin must choose whether to keep or clear them. Clearing removes players and waitlist members without notifications. A change of only the length or the map link keeps the bookings without a choice.
 - Each game has a length in minutes (15 to 600). A recurring schedule sets the length for its new games. The default length is 120 minutes. The seeded Tuesday schedule uses 105 minutes (20:00–21:45). Game cards show the time range, for example "20:00–21:45".
 - **Edit recurring schedule** changes defaults for newly generated games only. Existing games and bookings stay unchanged. Pausing a schedule does not remove published games. Previously opened games remain available when the release time changes. The schedule page also has **Generate open games**. It creates released games at once, instead of at the next one-minute renewal, and reports skipped games (invalid local time or a duplicate time and venue). It is a normal form post with the displayed member ID in the `as` query parameter, so the same-origin rule in [Identity checks for booking actions](#identity-checks-for-booking-actions) applies. After the post, the app redirects (HTTP 303) to the schedule page, which shows the report. A reload does not create games again. The redirect URL holds only typed values: the number of created games, and for each skipped game the reason, the date and the schedule ID. The page reads venue names from the schedules and lists at most 20 skipped games, so a crafted link cannot put free text on the page.
@@ -178,8 +178,6 @@ The app also records successful admin changes. The actor is the admin:
 - `admin.moved`: an admin moves a waiter up or down. The snapshot shows the
   booking after the swap. `details` also has `from_position` and
   `to_position`. The other waiter in the swap gets no row.
-- `admin.promoted`: an admin promotes a waiter by hand. The snapshot shows the
-  booking before the promotion.
 - `admin.auto_promoted`: an admin removal of a player moves the first waiter to
   the player list. The snapshot shows the booking before the promotion.
   `caused_by_activity_id` is the ID of the `admin.removed` row.

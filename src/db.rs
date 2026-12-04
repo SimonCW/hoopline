@@ -349,15 +349,6 @@ pub enum CancelOutcome {
     Started,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PromoteOutcome {
-    Promoted,
-    NotWaitlisted,
-    PlayerListFull,
-    SlotNotFound,
-    Stale,
-}
-
 #[derive(Clone, Debug)]
 struct SlotSchedule {
     id: i64,
@@ -1169,109 +1160,6 @@ async fn enqueue_promotion(
     Ok(())
 }
 
-/// Promotes a waitlisted user into the player list on behalf of an admin.
-/// Used by integration tests.
-///
-/// # Errors
-///
-/// Returns an error when querying or writing booking data fails.
-pub async fn promote_waitlist_user(
-    pool: &SqlitePool,
-    admin_user_id: Uuid,
-    slot_id: i64,
-    user_id: Uuid,
-) -> Result<PromoteOutcome, sqlx::Error> {
-    promote_waitlist_checked(pool, AdminId(admin_user_id), slot_id, user_id, None).await
-}
-
-pub(crate) async fn promote_waitlist_checked(
-    pool: &SqlitePool,
-    admin: AdminId,
-    slot_id: i64,
-    user_id: Uuid,
-    revision: Option<i64>,
-) -> Result<PromoteOutcome, sqlx::Error> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let slot = sqlx::query("SELECT max_players, revision FROM slots WHERE id = ?")
-        .bind(slot_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-    let Some(slot) = slot else {
-        return Ok(PromoteOutcome::SlotNotFound);
-    };
-    if let Some(revision) = revision
-        && slot.try_get::<i64, _>("revision")? != revision
-    {
-        return Ok(PromoteOutcome::Stale);
-    }
-    let max_players: i64 = slot.try_get("max_players")?;
-
-    let player_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM bookings WHERE slot_id = ? AND is_waitlist = 0")
-            .bind(slot_id)
-            .fetch_one(&mut *tx)
-            .await?;
-    if player_count >= max_players {
-        return Ok(PromoteOutcome::PlayerListFull);
-    }
-
-    let waitlist_booking = sqlx::query(
-        "SELECT id, position
-         FROM bookings
-         WHERE slot_id = ? AND user_id = ? AND is_waitlist = 1",
-    )
-    .bind(slot_id)
-    .bind(user_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some(waitlist_booking) = waitlist_booking else {
-        return Ok(PromoteOutcome::NotWaitlisted);
-    };
-    let booking_id: i64 = waitlist_booking.try_get("id")?;
-    let old_waitlist_position: i64 = waitlist_booking.try_get("position")?;
-
-    let next_player_position: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(MAX(position), 0) + 1 FROM bookings WHERE slot_id = ? AND is_waitlist = 0",
-    )
-    .bind(slot_id)
-    .fetch_one(&mut *tx)
-    .await?;
-
-    let now = crate::clock::now();
-    crate::themes::settle_before_roster_edit(&mut tx, slot_id, now).await?;
-    record_booking_at(
-        &mut tx,
-        BookingActivity::new(ActivityKind::AdminPromoted, admin.0, user_id, slot_id),
-        now,
-    )
-    .await?;
-    sqlx::query(
-        "UPDATE bookings
-         SET is_waitlist = 0, position = ?
-         WHERE id = ?",
-    )
-    .bind(next_player_position)
-    .bind(booking_id)
-    .execute(&mut *tx)
-    .await?;
-
-    enqueue_promotion(&mut tx, booking_id).await?;
-
-    sqlx::query(
-        "UPDATE bookings
-         SET position = position - 1
-         WHERE slot_id = ? AND is_waitlist = 1 AND position > ?",
-    )
-    .bind(slot_id)
-    .bind(old_waitlist_position)
-    .execute(&mut *tx)
-    .await?;
-
-    increment_slot_revision(&mut tx, slot_id).await?;
-    tx.commit().await?;
-    Ok(PromoteOutcome::Promoted)
-}
-
 async fn increment_slot_revision(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     slot_id: i64,
@@ -1785,23 +1673,6 @@ mod tests {
     async fn admin_removal_enqueues_a_promotion_job() {
         let pool = promotion_fixture().await;
         super::cancel_booking_checked(&pool, super::AdminId(player(3)), 1, player(1), None)
-            .await
-            .unwrap();
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM push_jobs")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(count, 1);
-    }
-
-    #[tokio::test]
-    async fn admin_manual_promotion_enqueues_a_job() {
-        let pool = promotion_fixture().await;
-        sqlx::query("DELETE FROM bookings WHERE user_id = x'00000000000000000000000000000001'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        super::promote_waitlist_checked(&pool, super::AdminId(player(3)), 1, player(2), None)
             .await
             .unwrap();
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM push_jobs")
