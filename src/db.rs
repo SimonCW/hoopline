@@ -1502,6 +1502,11 @@ mod tests {
     use sqlx::Row;
 
     use super::{create_upcoming_slots, init_pool, seed_preview_roster};
+    use uuid::Uuid;
+
+    fn player(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
 
     #[test]
     fn generation_warnings_survive_the_redirect_query() {
@@ -1647,11 +1652,9 @@ mod tests {
         let start = Utc.with_ymd_and_hms(2099, 1, 1, 19, 0, 0).unwrap();
         let before = start - chrono::Duration::seconds(1);
         let clock = Cell::new(before);
-        let result = super::signup_with_clock(&pool, 1, uuid::Uuid::from_u128(1), None, || {
-            clock.replace(start)
-        })
-        .await
-        .unwrap();
+        let result = super::signup_with_clock(&pool, 1, player(1), None, || clock.replace(start))
+            .await
+            .unwrap();
         assert_eq!(result.0, super::SignupOutcome::AddedPlayer);
         assert_eq!(clock.get(), start);
         let booked_at: String = sqlx::query_scalar(
@@ -1666,9 +1669,9 @@ mod tests {
         let result = super::cancel_booking(
             &pool,
             1,
-            uuid::Uuid::from_u128(1),
+            player(1),
             None,
-            super::Actor::Member(uuid::Uuid::from_u128(1)),
+            super::Actor::Member(player(1)),
             || clock.replace(start),
         )
         .await
@@ -1684,11 +1687,11 @@ mod tests {
         crate::themes::process_started_games(&pool, start)
             .await
             .unwrap();
-        let user: uuid::Uuid = sqlx::query_scalar("SELECT user_id FROM theme_progress")
+        let user: Uuid = sqlx::query_scalar("SELECT user_id FROM theme_progress")
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(user, uuid::Uuid::from_u128(2));
+        assert_eq!(user, player(2));
     }
 
     #[tokio::test]
@@ -1698,11 +1701,8 @@ mod tests {
         let start = Utc.with_ymd_and_hms(2099, 7, 1, 18, 0, 0).unwrap();
         let action = Utc.with_ymd_and_hms(2099, 7, 1, 10, 0, 0).unwrap();
         for (actor, keeps_credit) in [
-            (
-                super::Actor::Admin(super::AdminId(uuid::Uuid::from_u128(4))),
-                true,
-            ),
-            (super::Actor::Member(uuid::Uuid::from_u128(4)), false),
+            (super::Actor::Admin(super::AdminId(player(4))), true),
+            (super::Actor::Member(player(4)), false),
         ] {
             let pool = init_pool("sqlite::memory:").await.unwrap();
             sqlx::raw_sql(
@@ -1715,20 +1715,18 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-            let result =
-                super::cancel_booking(&pool, 1, uuid::Uuid::from_u128(4), None, actor, || action)
-                    .await
-                    .unwrap();
+            let result = super::cancel_booking(&pool, 1, player(4), None, actor, || action)
+                .await
+                .unwrap();
             assert_eq!(result, super::CancelOutcome::Cancelled);
-            let result =
-                super::signup_with_clock(&pool, 1, uuid::Uuid::from_u128(4), None, || action)
-                    .await
-                    .unwrap();
+            let result = super::signup_with_clock(&pool, 1, player(4), None, || action)
+                .await
+                .unwrap();
             assert_eq!(result.0, super::SignupOutcome::AddedPlayer);
             crate::themes::process_started_games(&pool, start + chrono::Duration::seconds(1))
                 .await
                 .unwrap();
-            let progress: Vec<(uuid::Uuid, i64)> = sqlx::query_as(
+            let progress: Vec<(Uuid, i64)> = sqlx::query_as(
                 "SELECT user_id, qualifying_games FROM theme_progress ORDER BY user_id",
             )
             .fetch_all(&pool)
@@ -1736,10 +1734,10 @@ mod tests {
             .unwrap();
             // An admin removal uses admin.removed. Only a member's own
             // booking.cancelled on game day costs the credit.
-            let expected: &[(uuid::Uuid, i64)] = if keeps_credit {
-                &[(uuid::Uuid::from_u128(1), 1), (uuid::Uuid::from_u128(4), 1)]
+            let expected: &[(Uuid, i64)] = if keeps_credit {
+                &[(player(1), 1), (player(4), 1)]
             } else {
-                &[(uuid::Uuid::from_u128(1), 1)]
+                &[(player(1), 1)]
             };
             assert_eq!(progress, expected, "{actor:?}");
         }
@@ -1748,10 +1746,10 @@ mod tests {
     #[tokio::test]
     async fn member_promotion_enqueues_only_enabled_promoted_devices() {
         let pool = promotion_fixture().await;
-        super::cancel_booking_for_slot(&pool, 1, uuid::Uuid::from_u128(1))
+        super::cancel_booking_for_slot(&pool, 1, player(1))
             .await
             .unwrap();
-        let jobs: Vec<(i64, i64, uuid::Uuid, i64)> =
+        let jobs: Vec<(i64, i64, Uuid, i64)> =
             sqlx::query_as("SELECT device_id, generation, user_id, booking_id FROM push_jobs")
                 .fetch_all(&pool)
                 .await
@@ -1762,8 +1760,8 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(jobs, vec![(1, 3, uuid::Uuid::from_u128(2), booking)]);
-        super::cancel_booking_for_slot(&pool, 1, uuid::Uuid::from_u128(1))
+        assert_eq!(jobs, vec![(1, 3, player(2), booking)]);
+        super::cancel_booking_for_slot(&pool, 1, player(1))
             .await
             .unwrap();
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM push_jobs")
@@ -1776,15 +1774,9 @@ mod tests {
     #[tokio::test]
     async fn admin_removal_enqueues_a_promotion_job() {
         let pool = promotion_fixture().await;
-        super::cancel_booking_checked(
-            &pool,
-            super::AdminId(uuid::Uuid::from_u128(3)),
-            1,
-            uuid::Uuid::from_u128(1),
-            None,
-        )
-        .await
-        .unwrap();
+        super::cancel_booking_checked(&pool, super::AdminId(player(3)), 1, player(1), None)
+            .await
+            .unwrap();
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM push_jobs")
             .fetch_one(&pool)
             .await
@@ -1799,15 +1791,9 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        super::promote_waitlist_checked(
-            &pool,
-            super::AdminId(uuid::Uuid::from_u128(3)),
-            1,
-            uuid::Uuid::from_u128(2),
-            None,
-        )
-        .await
-        .unwrap();
+        super::promote_waitlist_checked(&pool, super::AdminId(player(3)), 1, player(2), None)
+            .await
+            .unwrap();
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM push_jobs")
             .fetch_one(&pool)
             .await
@@ -1818,7 +1804,7 @@ mod tests {
     #[tokio::test]
     async fn waitlist_cancellation_does_not_enqueue_a_job() {
         let pool = promotion_fixture().await;
-        super::cancel_booking_for_slot(&pool, 1, uuid::Uuid::from_u128(2))
+        super::cancel_booking_for_slot(&pool, 1, player(2))
             .await
             .unwrap();
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM push_jobs")
@@ -1846,7 +1832,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        super::cancel_booking_for_slot(&pool, 1, uuid::Uuid::from_u128(1))
+        super::cancel_booking_for_slot(&pool, 1, player(1))
             .await
             .unwrap();
         let jobs: Vec<(i64, i64)> =
@@ -1868,22 +1854,18 @@ mod tests {
         .await
         .unwrap();
         assert!(
-            super::cancel_booking_for_slot(&pool, 1, uuid::Uuid::from_u128(1))
+            super::cancel_booking_for_slot(&pool, 1, player(1))
                 .await
                 .is_err()
         );
-        let bookings: Vec<(uuid::Uuid, i64)> =
+        let bookings: Vec<(Uuid, i64)> =
             sqlx::query_as("SELECT user_id, is_waitlist FROM bookings ORDER BY user_id")
                 .fetch_all(&pool)
                 .await
                 .unwrap();
         assert_eq!(
             bookings,
-            vec![
-                (uuid::Uuid::from_u128(1), 0),
-                (uuid::Uuid::from_u128(2), 1),
-                (uuid::Uuid::from_u128(3), 1)
-            ]
+            vec![(player(1), 0), (player(2), 1), (player(3), 1)]
         );
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM activity_log")
             .fetch_one(&pool)
@@ -2091,7 +2073,7 @@ mod tests {
         .await
         .expect("slot insert should succeed");
 
-        let user_id: uuid::Uuid = sqlx::query("SELECT id FROM users WHERE name = ?")
+        let user_id: Uuid = sqlx::query("SELECT id FROM users WHERE name = ?")
             .bind("Zed")
             .fetch_one(&pool)
             .await

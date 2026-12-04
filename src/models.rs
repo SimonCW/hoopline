@@ -222,6 +222,11 @@ pub struct UserIdentity {
 mod tests {
     use super::{BookingStatus, RosterEntry, Slot, group_slots};
     use crate::i18n::Locale;
+    use uuid::Uuid;
+
+    fn player(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
 
     fn slot(datetime: &str) -> Slot {
         Slot {
@@ -238,11 +243,11 @@ mod tests {
             max_waitlist: 1,
             duration_minutes: 120,
             players: vec![RosterEntry {
-                user_id: uuid::Uuid::from_u128(1),
+                user_id: player(1),
                 name: "Alex".into(),
             }],
             waitlist: vec![RosterEntry {
-                user_id: uuid::Uuid::from_u128(2),
+                user_id: player(2),
                 name: "Ben".into(),
             }],
         }
@@ -252,24 +257,21 @@ mod tests {
     fn status_and_capacity_use_the_slot_limits() {
         let mut slot = slot("2099-01-05T19:00:00Z");
         assert_eq!(
-            slot.booking_status(Some(uuid::Uuid::from_u128(1))),
+            slot.booking_status(Some(player(1))),
             BookingStatus::Confirmed
         );
         assert_eq!(
-            slot.booking_status(Some(uuid::Uuid::from_u128(2))),
+            slot.booking_status(Some(player(2))),
             BookingStatus::Waiting(1)
         );
-        assert_eq!(
-            slot.booking_status(Some(uuid::Uuid::from_u128(3))),
-            BookingStatus::Full
-        );
+        assert_eq!(slot.booking_status(Some(player(3))), BookingStatus::Full);
         assert!(!slot.can_accept_signup());
         assert!(!slot.can_promote_from_waitlist());
         slot.max_players = 2;
         assert!(slot.can_accept_signup());
         assert!(slot.can_promote_from_waitlist());
         assert_eq!(
-            slot.booking_status(Some(uuid::Uuid::from_u128(3))),
+            slot.booking_status(Some(player(3))),
             BookingStatus::Open { spots_left: 1 }
         );
     }

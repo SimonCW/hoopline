@@ -4,6 +4,11 @@ use hoopline::{Brand, app_with_pool, app_with_pool_and_brand, db};
 use http_body_util::BodyExt;
 use sqlx::Row;
 use tower::ServiceExt;
+use uuid::Uuid;
+
+fn player(n: u128) -> Uuid {
+    Uuid::from_u128(n)
+}
 
 async fn response_body_string(response: axum::response::Response) -> String {
     let body = response.into_body();
@@ -56,7 +61,7 @@ INSERT INTO bookings (slot_id, user_id, position, is_waitlist) VALUES
 async fn test_pool() -> sqlx::SqlitePool {
     let pool = db::init_pool("sqlite::memory:").await.unwrap();
     sqlx::raw_sql(FIXTURE).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO admin_sessions VALUES ('test-session', x'00000000000000000000000000000001', unixepoch() + 3600)")
+    sqlx::query("INSERT INTO admin_sessions (token, user_id, expires_at) VALUES ('test-session', x'00000000000000000000000000000001', unixepoch() + 3600)")
         .execute(&pool)
         .await
         .unwrap();
@@ -710,7 +715,7 @@ async fn insert_waitlist_booking(
         "INSERT INTO bookings (slot_id, user_id, position, is_waitlist) VALUES (?, ?, ?, 1)",
     )
     .bind(slot_id)
-    .bind(uuid::Uuid::from_u128(user_id))
+    .bind(player(user_id))
     .bind(position)
     .execute(pool)
     .await
@@ -722,9 +727,7 @@ async fn booking_mutations_increment_revision_once_and_failures_do_not() {
     let pool = test_pool().await;
     let before = db::find_slot(&pool, 1).await.unwrap().unwrap().revision;
     assert_eq!(
-        db::signup_for_slot(&pool, 1, uuid::Uuid::from_u128(7))
-            .await
-            .unwrap(),
+        db::signup_for_slot(&pool, 1, player(7)).await.unwrap(),
         db::SignupOutcome::AddedPlayer
     );
     assert_eq!(
@@ -732,9 +735,7 @@ async fn booking_mutations_increment_revision_once_and_failures_do_not() {
         before + 1
     );
     assert_eq!(
-        db::signup_for_slot(&pool, 1, uuid::Uuid::from_u128(7))
-            .await
-            .unwrap(),
+        db::signup_for_slot(&pool, 1, player(7)).await.unwrap(),
         db::SignupOutcome::AlreadySignedUp
     );
     assert_eq!(
@@ -742,7 +743,7 @@ async fn booking_mutations_increment_revision_once_and_failures_do_not() {
         before + 1
     );
     assert_eq!(
-        db::cancel_booking_for_slot(&pool, 1, uuid::Uuid::from_u128(7))
+        db::cancel_booking_for_slot(&pool, 1, player(7))
             .await
             .unwrap(),
         db::CancelOutcome::Cancelled
@@ -752,7 +753,7 @@ async fn booking_mutations_increment_revision_once_and_failures_do_not() {
         before + 2
     );
     assert_eq!(
-        db::cancel_booking_for_slot(&pool, 1, uuid::Uuid::from_u128(7))
+        db::cancel_booking_for_slot(&pool, 1, player(7))
             .await
             .unwrap(),
         db::CancelOutcome::NotSignedUp
@@ -996,10 +997,7 @@ async fn admin_can_append_members_and_reorder_waitlist_with_revision_checks() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
-    assert_eq!(
-        slot.waitlist_ids(),
-        vec![uuid::Uuid::from_u128(8), uuid::Uuid::from_u128(7)]
-    );
+    assert_eq!(slot.waitlist_ids(), vec![player(8), player(7)]);
     assert_eq!(slot.revision, 3);
     let response = app
         .oneshot(post(
@@ -1018,9 +1016,7 @@ async fn stale_admin_remove_and_promote_leave_bookings_unchanged() {
     let pool = test_pool().await;
     insert_waitlist_booking(&pool, 1, 7, 1).await;
     assert_eq!(
-        db::signup_for_slot(&pool, 1, uuid::Uuid::from_u128(8))
-            .await
-            .unwrap(),
+        db::signup_for_slot(&pool, 1, player(8)).await.unwrap(),
         db::SignupOutcome::AddedPlayer
     );
     let app = app_with_pool(pool.clone());
@@ -1048,8 +1044,8 @@ async fn stale_admin_remove_and_promote_leave_bookings_unchanged() {
         assert_eq!(response.status(), StatusCode::CONFLICT);
     }
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
-    assert!(slot.player_ids().contains(&uuid::Uuid::from_u128(2)));
-    assert_eq!(slot.waitlist_ids(), vec![uuid::Uuid::from_u128(7)]);
+    assert!(slot.player_ids().contains(&player(2)));
+    assert_eq!(slot.waitlist_ids(), vec![player(7)]);
     assert_eq!(slot.revision, 1);
 }
 
@@ -1103,9 +1099,9 @@ async fn admin_roster_actions_work_after_a_game_starts() {
         assert_eq!(response.status(), StatusCode::OK, "{uri}");
     }
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
-    assert!(!slot.player_ids().contains(&uuid::Uuid::from_u128(2)));
-    assert!(slot.player_ids().contains(&uuid::Uuid::from_u128(8)));
-    assert!(slot.player_ids().contains(&uuid::Uuid::from_u128(7)));
+    assert!(!slot.player_ids().contains(&player(2)));
+    assert!(slot.player_ids().contains(&player(8)));
+    assert!(slot.player_ids().contains(&player(7)));
     assert_eq!(slot.revision, 5);
 }
 
@@ -1855,7 +1851,7 @@ async fn post_slots_signup_adds_player_and_highlights_current_user() {
     let booking =
         sqlx::query("SELECT is_waitlist, position FROM bookings WHERE slot_id = ? AND user_id = ?")
             .bind(3_i64)
-            .bind(uuid::Uuid::from_u128(6))
+            .bind(player(6))
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -1897,7 +1893,7 @@ async fn post_slots_cancel_promotes_waitlist_after_player_cancel() {
     let cancelled_count: i64 =
         sqlx::query("SELECT COUNT(*) as count FROM bookings WHERE slot_id = ? AND user_id = ?")
             .bind(1_i64)
-            .bind(uuid::Uuid::from_u128(2))
+            .bind(player(2))
             .fetch_one(&pool)
             .await
             .unwrap()
@@ -1907,7 +1903,7 @@ async fn post_slots_cancel_promotes_waitlist_after_player_cancel() {
     let promoted_booking =
         sqlx::query("SELECT is_waitlist, position FROM bookings WHERE slot_id = ? AND user_id = ?")
             .bind(1_i64)
-            .bind(uuid::Uuid::from_u128(7))
+            .bind(player(7))
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -1917,7 +1913,7 @@ async fn post_slots_cancel_promotes_waitlist_after_player_cancel() {
     let shifted_waitlist =
         sqlx::query("SELECT is_waitlist, position FROM bookings WHERE slot_id = ? AND user_id = ?")
             .bind(1_i64)
-            .bind(uuid::Uuid::from_u128(8))
+            .bind(player(8))
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -1960,7 +1956,7 @@ async fn post_slots_cancel_shifts_waitlist_after_waitlist_cancel() {
     let cancelled_count: i64 =
         sqlx::query("SELECT COUNT(*) as count FROM bookings WHERE slot_id = ? AND user_id = ?")
             .bind(3_i64)
-            .bind(uuid::Uuid::from_u128(4))
+            .bind(player(4))
             .fetch_one(&pool)
             .await
             .unwrap()
@@ -1970,7 +1966,7 @@ async fn post_slots_cancel_shifts_waitlist_after_waitlist_cancel() {
     let shifted_waitlist =
         sqlx::query("SELECT is_waitlist, position FROM bookings WHERE slot_id = ? AND user_id = ?")
             .bind(3_i64)
-            .bind(uuid::Uuid::from_u128(5))
+            .bind(player(5))
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -2039,7 +2035,7 @@ async fn post_admin_remove_triggers_waitlist_promotion() {
     let removed_count: i64 =
         sqlx::query("SELECT COUNT(*) as count FROM bookings WHERE slot_id = ? AND user_id = ?")
             .bind(1_i64)
-            .bind(uuid::Uuid::from_u128(2))
+            .bind(player(2))
             .fetch_one(&pool)
             .await
             .unwrap()
@@ -2049,7 +2045,7 @@ async fn post_admin_remove_triggers_waitlist_promotion() {
     let promoted_booking =
         sqlx::query("SELECT is_waitlist, position FROM bookings WHERE slot_id = ? AND user_id = ?")
             .bind(1_i64)
-            .bind(uuid::Uuid::from_u128(7))
+            .bind(player(7))
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -2092,7 +2088,7 @@ async fn post_admin_promote_moves_target_from_waitlist_to_players() {
     let promoted =
         sqlx::query("SELECT is_waitlist, position FROM bookings WHERE slot_id = ? AND user_id = ?")
             .bind(3_i64)
-            .bind(uuid::Uuid::from_u128(4))
+            .bind(player(4))
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -2102,7 +2098,7 @@ async fn post_admin_promote_moves_target_from_waitlist_to_players() {
     let shifted =
         sqlx::query("SELECT is_waitlist, position FROM bookings WHERE slot_id = ? AND user_id = ?")
             .bind(3_i64)
-            .bind(uuid::Uuid::from_u128(5))
+            .bind(player(5))
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -2488,10 +2484,7 @@ async fn identity_selection_requires_an_existing_id() {
                     .uri("/users/select")
                     .header("sec-fetch-site", "same-origin")
                     .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                    .body(Body::from(format!(
-                        "selected_user_id={}",
-                        uuid::Uuid::from_u128(id)
-                    )))
+                    .body(Body::from(format!("selected_user_id={}", player(id))))
                     .unwrap(),
             )
             .await
@@ -2751,13 +2744,13 @@ async fn logout_clears_identity_without_removing_bookings() {
 #[tokio::test]
 async fn explicit_selection_uses_id_when_legacy_names_differ_only_in_case() {
     let pool = test_pool().await;
-    let id: uuid::Uuid =
+    let id: Uuid =
         sqlx::query_scalar("INSERT INTO users (id,name, is_admin) VALUES (x'0000000000000000000000000000000b', 'ben', 0) RETURNING id")
             .fetch_one(&pool)
             .await
             .unwrap();
     let app = app_with_pool(pool);
-    for (selected_id, name) in [(uuid::Uuid::from_u128(2), "Ben"), (id, "ben")] {
+    for (selected_id, name) in [(player(2), "Ben"), (id, "ben")] {
         let response = app
             .clone()
             .oneshot(
@@ -2816,7 +2809,7 @@ async fn typed_name_without_an_explicit_selection_cannot_choose_an_account() {
     }
 }
 
-async fn booking_state(pool: &sqlx::SqlitePool) -> Vec<(i64, uuid::Uuid, i64, i64)> {
+async fn booking_state(pool: &sqlx::SqlitePool) -> Vec<(i64, Uuid, i64, i64)> {
     sqlx::query("SELECT slot_id, user_id, position, is_waitlist FROM bookings ORDER BY id")
         .fetch_all(pool)
         .await
@@ -3020,7 +3013,7 @@ async fn plain_signup_redirects_to_the_card_and_htmx_still_gets_the_card() {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(response.headers()[header::LOCATION], "/slots#slot-3");
     let slot = db::find_slot(&pool, 3).await.unwrap().unwrap();
-    assert!(slot.player_ids().contains(&uuid::Uuid::from_u128(6)));
+    assert!(slot.player_ids().contains(&player(6)));
 
     // A form for member 7 after the cookie changed to member 8 still fails.
     let before = booking_state(&pool).await;
@@ -3090,7 +3083,7 @@ async fn plain_admin_roster_posts_redirect_to_the_card() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
-    assert_eq!(slot.waitlist_ids(), Vec::<uuid::Uuid>::new());
+    assert_eq!(slot.waitlist_ids(), Vec::<Uuid>::new());
 }
 
 #[tokio::test]
@@ -3252,7 +3245,7 @@ async fn cancel_without_javascript_asks_first_then_cancels() {
             .unwrap()
             .unwrap()
             .player_ids()
-            .contains(&uuid::Uuid::from_u128(2))
+            .contains(&player(2))
     );
 
     // A member who is not on the game goes back to the card.
@@ -3284,14 +3277,14 @@ async fn cancel_without_javascript_asks_first_then_cancels() {
             .unwrap()
             .unwrap()
             .player_ids()
-            .contains(&uuid::Uuid::from_u128(2))
+            .contains(&player(2))
     );
 }
 
 #[tokio::test]
 async fn sign_in_without_javascript_needs_an_exact_name() {
     let pool = test_pool().await;
-    let legacy: uuid::Uuid =
+    let legacy: Uuid =
         sqlx::query_scalar("INSERT INTO users (id,name, is_admin) VALUES (x'0000000000000000000000000000000b', 'chris', 0) RETURNING id")
             .fetch_one(&pool)
             .await

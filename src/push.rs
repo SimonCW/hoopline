@@ -646,6 +646,11 @@ mod tests {
 
     use super::{BindOutcome, Binding};
     use crate::db::{SignupOutcome, cancel_booking_for_slot, init_pool, signup_with_push};
+    use uuid::Uuid;
+
+    fn player(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
 
     fn token(byte: u8) -> String {
         URL_SAFE_NO_PAD.encode([byte; 32])
@@ -886,13 +891,13 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body = response.into_body().collect().await.unwrap().to_bytes();
         assert!(String::from_utf8_lossy(&body).contains("Promotion alerts are on"));
-        let binding: (uuid::Uuid, i64) = sqlx::query_as(
+        let binding: (Uuid, i64) = sqlx::query_as(
             "SELECT d.user_id, b.is_waitlist FROM push_devices d JOIN bookings b ON b.user_id = d.user_id",
         )
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(binding, (uuid::Uuid::from_u128(2), 1));
+        assert_eq!(binding, (player(2), 1));
     }
 
     #[tokio::test]
@@ -941,7 +946,7 @@ mod tests {
                             header::COOKIE,
                             format!(
                                 "user_id={}; push_device={}.{revision}",
-                                uuid::Uuid::from_u128(user),
+                                player(user),
                                 token(1)
                             ),
                         )
@@ -1171,9 +1176,7 @@ mod tests {
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
         for n in 1..=2 {
             let device = binding(n, &format!("https://fcm.googleapis.com/{n}"));
-            super::bind(&mut tx, uuid::Uuid::from_u128(2), &device)
-                .await
-                .unwrap();
+            super::bind(&mut tx, player(2), &device).await.unwrap();
         }
         sqlx::raw_sql(
             "UPDATE push_devices SET enabled = 0 WHERE id = 1;
@@ -1194,15 +1197,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        let devices: Vec<(Option<uuid::Uuid>, i64, i64)> =
+        let devices: Vec<(Option<Uuid>, i64, i64)> =
             sqlx::query_as("SELECT user_id, enabled, generation FROM push_devices ORDER BY id")
                 .fetch_all(&pool)
                 .await
                 .unwrap();
-        assert_eq!(
-            devices,
-            vec![(None, 0, 1), (Some(uuid::Uuid::from_u128(2)), 1, 0)]
-        );
+        assert_eq!(devices, vec![(None, 0, 1), (Some(player(2)), 1, 0)]);
         let jobs: Vec<String> = sqlx::query_scalar("SELECT status FROM push_jobs ORDER BY id")
             .fetch_all(&pool)
             .await
@@ -1247,7 +1247,7 @@ mod tests {
         assert_eq!(stale.status(), StatusCode::BAD_REQUEST);
         let old_binding = Binding::parse(&token(1), &body, super::Locale::En).unwrap();
         assert_eq!(
-            signup_with_push(&pool, 1, uuid::Uuid::from_u128(2), Some(&old_binding))
+            signup_with_push(&pool, 1, player(2), Some(&old_binding))
                 .await
                 .unwrap(),
             (SignupOutcome::AddedWaitlist, Some(BindOutcome::Unavailable))
@@ -1260,11 +1260,11 @@ mod tests {
         );
         let fresh = app.clone().oneshot(enrollment).await.unwrap();
         assert_eq!(fresh.status(), StatusCode::OK);
-        let owner: uuid::Uuid = sqlx::query_scalar("SELECT user_id FROM push_devices")
+        let owner: Uuid = sqlx::query_scalar("SELECT user_id FROM push_devices")
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(owner, uuid::Uuid::from_u128(3));
+        assert_eq!(owner, player(3));
 
         // Simulate an identity change after the browser did not retain the
         // reissued revision. It must still detach the current binding.
@@ -1287,7 +1287,7 @@ mod tests {
                     .unwrap()
                     .starts_with(&format!("push_device={}.2;", token(1))))
         );
-        let owner: Option<uuid::Uuid> = sqlx::query_scalar("SELECT user_id FROM push_devices")
+        let owner: Option<Uuid> = sqlx::query_scalar("SELECT user_id FROM push_devices")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -1335,16 +1335,14 @@ mod tests {
     async fn waitlist_registration_is_atomic_with_promotion() {
         let pool = fixture().await;
         let binding = binding(1, "https://fcm.googleapis.com/first");
-        let result = signup_with_push(&pool, 1, uuid::Uuid::from_u128(2), Some(&binding))
+        let result = signup_with_push(&pool, 1, player(2), Some(&binding))
             .await
             .unwrap();
         assert_eq!(
             result,
             (SignupOutcome::AddedWaitlist, Some(BindOutcome::Registered))
         );
-        cancel_booking_for_slot(&pool, 1, uuid::Uuid::from_u128(1))
-            .await
-            .unwrap();
+        cancel_booking_for_slot(&pool, 1, player(1)).await.unwrap();
         let jobs: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM push_jobs WHERE user_id = x'00000000000000000000000000000002'",
         )
@@ -1362,7 +1360,7 @@ mod tests {
             .await
             .unwrap();
         let binding = binding(1, "https://fcm.googleapis.com/first");
-        let result = signup_with_push(&pool, 1, uuid::Uuid::from_u128(2), Some(&binding))
+        let result = signup_with_push(&pool, 1, player(2), Some(&binding))
             .await
             .unwrap();
         assert_eq!(result, (SignupOutcome::AddedPlayer, None));
@@ -1377,7 +1375,7 @@ mod tests {
     async fn rejected_signups_never_bind_a_device() {
         let pool = fixture().await;
         let binding = binding(1, "https://fcm.googleapis.com/first");
-        let duplicate = signup_with_push(&pool, 1, uuid::Uuid::from_u128(1), Some(&binding))
+        let duplicate = signup_with_push(&pool, 1, player(1), Some(&binding))
             .await
             .unwrap();
         assert_eq!(duplicate, (SignupOutcome::AlreadySignedUp, None));
@@ -1385,7 +1383,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let full = signup_with_push(&pool, 1, uuid::Uuid::from_u128(2), Some(&binding))
+        let full = signup_with_push(&pool, 1, player(2), Some(&binding))
             .await
             .unwrap();
         assert_eq!(full, (SignupOutcome::Full, None));
@@ -1401,12 +1399,8 @@ mod tests {
         let pool = fixture().await;
         let first = binding(1, "https://fcm.googleapis.com/first");
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-        super::bind(&mut tx, uuid::Uuid::from_u128(2), &first)
-            .await
-            .unwrap();
-        super::bind(&mut tx, uuid::Uuid::from_u128(2), &first)
-            .await
-            .unwrap();
+        super::bind(&mut tx, player(2), &first).await.unwrap();
+        super::bind(&mut tx, player(2), &first).await.unwrap();
         let generation: i64 = sqlx::query_scalar("SELECT generation FROM push_devices")
             .fetch_one(&mut *tx)
             .await
@@ -1420,9 +1414,7 @@ mod tests {
         .await
         .unwrap();
         let changed = binding(1, "https://fcm.googleapis.com/second");
-        super::bind(&mut tx, uuid::Uuid::from_u128(2), &changed)
-            .await
-            .unwrap();
+        super::bind(&mut tx, player(2), &changed).await.unwrap();
         let result: (i64, String) = sqlx::query_as(
             "SELECT d.generation, j.status FROM push_devices d JOIN push_jobs j ON j.device_id = d.id",
         )
@@ -1438,23 +1430,21 @@ mod tests {
         let pool = fixture().await;
         let first = binding(1, "https://fcm.googleapis.com/first");
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-        super::bind(&mut tx, uuid::Uuid::from_u128(3), &first)
-            .await
-            .unwrap();
+        super::bind(&mut tx, player(3), &first).await.unwrap();
         tx.commit().await.unwrap();
         let collision = binding(2, "https://fcm.googleapis.com/first");
-        let result = signup_with_push(&pool, 1, uuid::Uuid::from_u128(2), Some(&collision))
+        let result = signup_with_push(&pool, 1, player(2), Some(&collision))
             .await
             .unwrap();
         assert_eq!(
             result,
             (SignupOutcome::AddedWaitlist, Some(BindOutcome::Unavailable))
         );
-        let owner: uuid::Uuid = sqlx::query_scalar("SELECT user_id FROM push_devices")
+        let owner: Uuid = sqlx::query_scalar("SELECT user_id FROM push_devices")
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(owner, uuid::Uuid::from_u128(3));
+        assert_eq!(owner, player(3));
     }
 
     #[tokio::test]
@@ -1462,15 +1452,13 @@ mod tests {
         let pool = fixture().await;
         let first = binding(1, "https://fcm.googleapis.com/first");
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-        super::bind(&mut tx, uuid::Uuid::from_u128(2), &first)
-            .await
-            .unwrap();
+        super::bind(&mut tx, player(2), &first).await.unwrap();
         tx.commit().await.unwrap();
         sqlx::query("UPDATE push_devices SET enabled = 0")
             .execute(&pool)
             .await
             .unwrap();
-        let result = signup_with_push(&pool, 1, uuid::Uuid::from_u128(2), Some(&first))
+        let result = signup_with_push(&pool, 1, player(2), Some(&first))
             .await
             .unwrap();
         assert_eq!(
@@ -1487,17 +1475,13 @@ mod tests {
         for n in 2..=6 {
             let other = binding(n, &format!("https://fcm.googleapis.com/{n}"));
             assert_eq!(
-                super::bind(&mut tx, uuid::Uuid::from_u128(3), &other)
-                    .await
-                    .unwrap(),
+                super::bind(&mut tx, player(3), &other).await.unwrap(),
                 BindOutcome::Registered
             );
         }
         let extra = binding(7, "https://fcm.googleapis.com/extra");
         assert_eq!(
-            super::bind(&mut tx, uuid::Uuid::from_u128(3), &extra)
-                .await
-                .unwrap(),
+            super::bind(&mut tx, player(3), &extra).await.unwrap(),
             BindOutcome::Unavailable
         );
         tx.commit().await.unwrap();
@@ -1515,7 +1499,7 @@ mod tests {
         .await
         .unwrap();
         let binding = binding(7, "https://fcm.googleapis.com/extra");
-        let result = signup_with_push(&pool, 1, uuid::Uuid::from_u128(2), Some(&binding))
+        let result = signup_with_push(&pool, 1, player(2), Some(&binding))
             .await
             .unwrap();
         assert_eq!(
@@ -1541,7 +1525,7 @@ mod tests {
         .unwrap();
         let binding = binding(1, "https://fcm.googleapis.com/first");
         assert_eq!(
-            signup_with_push(&pool, 1, uuid::Uuid::from_u128(2), Some(&binding))
+            signup_with_push(&pool, 1, player(2), Some(&binding))
                 .await
                 .unwrap(),
             (SignupOutcome::AddedWaitlist, Some(BindOutcome::Unavailable))

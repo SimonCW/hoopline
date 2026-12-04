@@ -1,4 +1,5 @@
 -- Fresh database baseline. Existing installations must reset their database.
+-- Queries must name their columns in INSERT statements. Do not rely on column order.
 
 CREATE TABLE users (
     id BLOB PRIMARY KEY NOT NULL CHECK (typeof(id) = 'blob' AND length(id) = 16),

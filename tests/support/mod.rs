@@ -10,8 +10,19 @@ use tokio::{
     process::{Child, Command},
     time::timeout,
 };
+use uuid::Uuid;
 
 const DEADLINE: Duration = Duration::from_secs(20);
+
+/// Returns the fixture UUID of the player with this number.
+fn player(number: i64) -> Uuid {
+    Uuid::from_u128(number.try_into().unwrap())
+}
+
+/// Returns the number of the fixture player with this UUID.
+fn player_number(id: Uuid) -> i64 {
+    i64::try_from(id.as_u128()).unwrap()
+}
 
 pub struct Server {
     // Keep kill-on-drop as a fallback if an assertion panics before shutdown.
@@ -152,7 +163,7 @@ impl Server {
             // Deliver no headers or body to the caller.
             downstream.shutdown().await.unwrap();
         });
-        let user = uuid::Uuid::from_u128(user.try_into().unwrap());
+        let user = player(user);
         let request = self
             .client
             .post(format!("http://{proxy_address}/slots/1/signup"))
@@ -173,7 +184,7 @@ impl Server {
     }
 
     pub fn post(&self, path: &str, user: i64) -> RequestBuilder {
-        let user = uuid::Uuid::from_u128(user.try_into().unwrap());
+        let user = player(user);
         self.client
             .post(format!("{}{path}", self.address))
             .header(header::COOKIE, format!("user_id={user}"))
@@ -207,7 +218,7 @@ impl Server {
                 "INSERT INTO bookings (slot_id, user_id, position, is_waitlist)
                  VALUES (1, ?, ?, ?)",
             )
-            .bind(uuid::Uuid::from_u128(user.try_into().unwrap()))
+            .bind(player(user))
             .bind(position)
             .bind(waitlist)
             .execute(&self.pool)
@@ -217,7 +228,7 @@ impl Server {
     }
 
     pub async fn roster(&self) -> Vec<(i64, i64, bool)> {
-        sqlx::query_as::<_, (uuid::Uuid, i64, bool)>(
+        sqlx::query_as::<_, (Uuid, i64, bool)>(
             "SELECT user_id, position, is_waitlist FROM bookings
              WHERE slot_id = 1 ORDER BY is_waitlist, position",
         )
@@ -225,7 +236,7 @@ impl Server {
         .await
         .unwrap()
         .into_iter()
-        .map(|(id, pos, waiting)| (i64::try_from(id.as_u128()).unwrap(), pos, waiting))
+        .map(|(id, pos, waiting)| (player_number(id), pos, waiting))
         .collect()
     }
 

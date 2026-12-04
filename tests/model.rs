@@ -15,10 +15,11 @@ use hoopline::{
 use proptest::{prelude::*, test_runner::FileFailurePersistence};
 use sqlx::{Row, SqlitePool};
 use tower::ServiceExt;
+use uuid::Uuid;
 
 const USER_COUNT: i64 = 8;
-fn fixture_id(user: i64) -> uuid::Uuid {
-    uuid::Uuid::from_u128(user.try_into().unwrap())
+fn fixture_id(user: i64) -> Uuid {
+    Uuid::from_u128(user.try_into().unwrap())
 }
 
 const SLOT_ID: i64 = 1;
@@ -315,7 +316,7 @@ async fn check_roster(pool: &SqlitePool, model: &Model, context: &str) {
             &model.waitlist
         };
         assert_eq!(
-            row.get::<uuid::Uuid, _>("user_id"),
+            row.get::<Uuid, _>("user_id"),
             fixture_id(expected[index]),
             "{context}"
         );
@@ -341,7 +342,7 @@ async fn scenario(max_players: usize, max_waitlist: usize, steps: &[Step]) {
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO admin_sessions VALUES ('model-session', x'00000000000000000000000000000001', unixepoch() + 3600)")
+    sqlx::query("INSERT INTO admin_sessions (token, user_id, expires_at) VALUES ('model-session', x'00000000000000000000000000000001', unixepoch() + 3600)")
         .execute(&pool)
         .await
         .unwrap();

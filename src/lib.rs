@@ -1053,7 +1053,7 @@ async fn admin_login(
             .into_response());
     }
     if !bool::from(password.as_bytes().ct_eq(form.password.as_bytes())) {
-        sqlx::query("INSERT INTO admin_login_failures VALUES (?, ?)")
+        sqlx::query("INSERT INTO admin_login_failures (user_id, attempted_at) VALUES (?, ?)")
             .bind(user.id)
             .bind(now)
             .execute(&mut *tx)
@@ -1081,7 +1081,7 @@ async fn admin_login(
     let token: String = sqlx::query_scalar("SELECT lower(hex(randomblob(32)))")
         .fetch_one(&mut *tx)
         .await?;
-    sqlx::query("INSERT INTO admin_sessions VALUES (?, ?, ? + 43200)")
+    sqlx::query("INSERT INTO admin_sessions (token, user_id, expires_at) VALUES (?, ?, ? + 43200)")
         .bind(&token)
         .bind(user.id)
         .bind(now)

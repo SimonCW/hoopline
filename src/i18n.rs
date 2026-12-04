@@ -660,10 +660,15 @@ copybook! {
 mod tests {
     use super::Locale;
     use crate::models::{RosterEntry, Slot};
+    use uuid::Uuid;
+
+    fn player(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
 
     fn game(starts_at: &str, players: u128, waiting: u128) -> Slot {
         let entry = |user_id| RosterEntry {
-            user_id: uuid::Uuid::from_u128(user_id),
+            user_id: player(user_id),
             name: format!("Member {user_id}"),
         };
         Slot {
@@ -727,7 +732,7 @@ mod tests {
             ),
         ];
         for (slot, user, english, german) in cases {
-            let user = user.map(uuid::Uuid::from_u128);
+            let user = user.map(player);
             assert_eq!(Locale::En.booking_status(&slot, user.as_ref()), english);
             assert_eq!(Locale::De.booking_status(&slot, user.as_ref()), german);
         }
@@ -851,7 +856,7 @@ mod tests {
         assert_eq!(full.player_fill_percent(), 100);
         assert!(full.players_full());
         assert_eq!(full.status_kind(None), "full");
-        assert_eq!(full.status_kind(Some(uuid::Uuid::from_u128(101))), "booked");
+        assert_eq!(full.status_kind(Some(player(101))), "booked");
     }
 
     #[test]

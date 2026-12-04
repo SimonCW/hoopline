@@ -1,8 +1,13 @@
 use chrono::{DateTime, Utc};
 use sqlx::SqlitePool;
+use uuid::Uuid;
 
 use super::{awards, process_started_games};
 use crate::db;
+
+fn player(n: u128) -> Uuid {
+    Uuid::from_u128(n)
+}
 
 fn time(value: &str) -> DateTime<Utc> {
     value.parse().unwrap()
@@ -32,16 +37,13 @@ async fn only_confirmed_players_without_a_berlin_game_day_cancellation_get_credi
         .await
         .unwrap();
     let progress = "SELECT user_id, qualifying_games FROM theme_progress ORDER BY user_id";
-    let before: Vec<(uuid::Uuid, i64)> = sqlx::query_as(progress).fetch_all(&pool).await.unwrap();
+    let before: Vec<(Uuid, i64)> = sqlx::query_as(progress).fetch_all(&pool).await.unwrap();
     assert_eq!(before, []);
     process_started_games(&pool, time("2099-07-01T22:30:00Z"))
         .await
         .unwrap();
-    let after: Vec<(uuid::Uuid, i64)> = sqlx::query_as(progress).fetch_all(&pool).await.unwrap();
-    assert_eq!(
-        after,
-        [(uuid::Uuid::from_u128(2), 1), (uuid::Uuid::from_u128(4), 1)]
-    );
+    let after: Vec<(Uuid, i64)> = sqlx::query_as(progress).fetch_all(&pool).await.unwrap();
+    assert_eq!(after, [(player(2), 1), (player(4), 1)]);
 }
 
 #[tokio::test]
@@ -62,12 +64,12 @@ async fn backfill_ignores_known_late_bookings_and_late_promotions() {
     process_started_games(&pool, time("2099-07-01T23:00:00Z"))
         .await
         .unwrap();
-    let users: Vec<uuid::Uuid> =
+    let users: Vec<Uuid> =
         sqlx::query_scalar("SELECT user_id FROM theme_progress ORDER BY user_id")
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(users, [uuid::Uuid::from_u128(3)]);
+    assert_eq!(users, [player(3)]);
 }
 
 #[tokio::test]
@@ -88,7 +90,7 @@ async fn credit_uses_tip_off_roster_whether_admin_or_worker_goes_first() {
         .unwrap();
 
         assert_eq!(
-            db::cancel_booking_for_slot(&pool, 1, uuid::Uuid::from_u128(1))
+            db::cancel_booking_for_slot(&pool, 1, player(1))
                 .await
                 .unwrap(),
             db::CancelOutcome::Started
@@ -97,27 +99,21 @@ async fn credit_uses_tip_off_roster_whether_admin_or_worker_goes_first() {
             process_started_games(&pool, Utc::now()).await.unwrap();
         }
         assert_eq!(
-            db::cancel_booking_checked(
-                &pool,
-                db::AdminId(uuid::Uuid::from_u128(2)),
-                1,
-                uuid::Uuid::from_u128(1),
-                None
-            )
-            .await
-            .unwrap(),
+            db::cancel_booking_checked(&pool, db::AdminId(player(2)), 1, player(1), None)
+                .await
+                .unwrap(),
             db::CancelOutcome::Cancelled
         );
         process_started_games(&pool, Utc::now()).await.unwrap();
-        let users: Vec<uuid::Uuid> =
+        let users: Vec<Uuid> =
             sqlx::query_scalar("SELECT user_id FROM theme_progress ORDER BY user_id")
                 .fetch_all(&pool)
                 .await
                 .unwrap();
-        assert_eq!(users, [uuid::Uuid::from_u128(1)]);
+        assert_eq!(users, [player(1)]);
         assert_eq!(
             db::find_slot(&pool, 1).await.unwrap().unwrap().player_ids(),
-            [uuid::Uuid::from_u128(2)]
+            [player(2)]
         );
     }
 }
@@ -141,15 +137,9 @@ async fn milestones_award_each_theme_once_and_log_the_game_that_earned_it() {
         );
         first.unwrap();
         second.unwrap();
-        assert_eq!(
-            awards(&pool, uuid::Uuid::from_u128(1)).await.unwrap().len(),
-            count
-        );
+        assert_eq!(awards(&pool, player(1)).await.unwrap().len(), count);
     }
-    assert_eq!(
-        awards(&pool, uuid::Uuid::from_u128(2)).await.unwrap().len(),
-        0
-    );
+    assert_eq!(awards(&pool, player(2)).await.unwrap().len(), 0);
     let history: Vec<(i64, String, i64)> = sqlx::query_as(
         "SELECT slot_id, json_extract(details, '$.theme'), json_extract(details, '$.qualifying_games')
          FROM activity_log WHERE kind = 'theme.unlocked' AND subject_name = 'Alex' ORDER BY id",
