@@ -241,7 +241,10 @@ test('failed attempts for one member do not lock another out', async ({ page, co
   }
   const id = (await context.cookies()).find(cookie => cookie.name === 'user_id').value;
   // Preserve the member lockout while resetting the per-IP process window.
-  await app.seed('INSERT INTO admin_login_failures VALUES (?, ?)', [Number(id), Date.parse('2030-01-07T12:00:00Z') / 1000]);
+  await app.seed(
+    'INSERT INTO admin_login_failures (user_id, attempted_at) SELECT id, ? FROM users WHERE lower(hex(id)) = ?',
+    [Date.parse('2030-01-07T12:00:00Z') / 1000, id.replaceAll('-', '')],
+  );
   await page.getByLabel('Password').fill('admin');
   await page.getByRole('button', { name: 'Enter admin UI' }).click();
   await expect(page.getByText(/Too many attempts for this member/)).toBeVisible();
