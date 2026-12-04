@@ -74,7 +74,6 @@ test('an admin without JavaScript can add and remove a member', async ({ app, pa
   const card = page.locator('#slot-2');
   await card.locator('.admin-add > summary').click();
   await card.getByLabel('Member', { exact: true }).selectOption({ label: 'Scenario Bob' });
-  await card.getByLabel('List', { exact: true }).selectOption('players');
   await card.getByRole('button', { name: 'Add member' }).click();
   await expect(page).toHaveURL(/\/slots#slot-2$/);
   await card.locator('.roster > summary').click();

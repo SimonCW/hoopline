@@ -23,7 +23,13 @@ async function createMembers(page, count) {
   return names;
 }
 
+const addedTo = {
+  players: 'Member added to the player list.',
+  waitlist: 'Member added to the waitlist.',
+};
+
 // Type part of the unique ID, select the suggestion, and submit the hidden member ID.
+// `list` is where the app must place the member.
 async function addThroughSearch(card, name, list) {
   if (!(await card.locator('.admin-add').evaluate(details => details.open))) {
     await card.locator('.admin-add > summary').click();
@@ -32,17 +38,24 @@ async function addThroughSearch(card, name, list) {
   await search.fill(name.slice(11, 19));
   await card.getByRole('option', { name }).click();
   await expect(search).toHaveValue(name);
-  await card.locator('select[name="list"]').selectOption(list);
+  const form = await card.locator('.admin-add-form').elementHandle();
   await card.getByRole('button', { name: 'Add member' }).click();
-  await expect(card.locator('[data-feedback]')).toHaveText('Member added.');
+  // Wait for the new card. The old card can show feedback from an earlier add.
+  await expect.poll(() => form.evaluate(node => node.isConnected)).toBe(false);
+  await expect(card.locator('[data-feedback]')).toHaveText(addedTo[list]);
 }
 
-test('admin mode adds and reorders waitlisted members', async ({ page, context, baseURL }) => {
-  const names = await createMembers(page, 2);
+test('admin mode adds and reorders waitlisted members', async ({ page, context, baseURL, app }) => {
+  // The first game has one place. Later adds go to the waitlist.
+  await app.seed('UPDATE slots SET max_players = 1 WHERE id = 1');
+  const [player, ...names] = await createMembers(page, 3);
   await context.addCookies([{ name: 'user_id', value: '00000000-0000-0000-0000-000000000001', url: baseURL }]);
   await enterAdmin(page);
   await expect(page.getByText('Admin mode', { exact: true }).last()).toBeVisible();
   const card = page.getByTestId('slot-card').first();
+  await expect(card.locator('select[name="list"]')).toHaveCount(0);
+
+  await addThroughSearch(card, player, 'players');
   await addThroughSearch(card, names[0], 'waitlist');
   await addThroughSearch(card, names[1], 'waitlist');
   await card.locator('.roster > summary').click();
@@ -88,9 +101,8 @@ test('admin adds a member through the name search', async ({ page, context, base
   await expect(card.getByRole('status').filter({ hasText: `${names[0]} selected` })).toBeVisible();
   const memberId = await card.locator('input[type="hidden"][name="user_id"]').inputValue();
   expect(memberId).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
-  await card.locator('select[name="list"]').selectOption('players');
   await card.getByRole('button', { name: 'Add member' }).click();
-  await expect(card.locator('[data-feedback]')).toHaveText('Member added.');
+  await expect(card.locator('[data-feedback]')).toHaveText('Member added to the player list.');
 
   // The swapped card gets a new combobox. Added members are no longer suggested.
   await card.locator('.admin-add > summary').click();

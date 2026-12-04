@@ -201,7 +201,14 @@ async fn render(
     ))
 }
 
-fn validate(form: &ScheduleForm) -> Result<(), AppError> {
+/// Checks the form and returns the start time as zero-padded `HH:MM`.
+///
+/// # Errors
+///
+/// Returns [`Problem::BadSchedule`] when a value is out of range or the time
+/// is not a valid `H:MM` or `HH:MM` time.
+fn validate(form: &ScheduleForm) -> Result<String, AppError> {
+    let time = NaiveTime::parse_from_str(&form.time_local, "%H:%M");
     if !(1..=7).contains(&form.weekday)
         || !(1..=100).contains(&form.max_players)
         || !(0..=100).contains(&form.max_waitlist)
@@ -210,11 +217,21 @@ fn validate(form: &ScheduleForm) -> Result<(), AppError> {
             .is_some_and(|minutes| !crate::models::DURATION_MINUTES.contains(&minutes))
         || form.venue.trim().is_empty()
         || form.venue.trim().chars().count() > 120
-        || NaiveTime::parse_from_str(&form.time_local, "%H:%M").is_err()
     {
         return Err(AppError::BadRequest(Problem::BadSchedule));
     }
-    Ok(())
+    time.map(|time| time.format("%H:%M").to_string())
+        .map_err(|_| AppError::BadRequest(Problem::BadSchedule))
+}
+
+/// Replaces the unique (weekday, time, location) violation with a clear message.
+fn duplicate_schedule(error: sqlx::Error) -> AppError {
+    match &error {
+        sqlx::Error::Database(database) if database.is_unique_violation() => {
+            AppError::BadRequest(Problem::DuplicateSchedule)
+        }
+        _ => error.into(),
+    }
 }
 
 pub(crate) async fn create(
@@ -223,12 +240,12 @@ pub(crate) async fn create(
     headers: HeaderMap,
     Form(form): Form<ScheduleForm>,
 ) -> Result<Response, AppError> {
-    validate(&form)?;
+    let time_local = validate(&form)?;
     let map_url = crate::validate_map_url(form.map_url.as_deref())?.unwrap_or_default();
     sqlx::query("INSERT INTO slot_schedules (weekday, time_local, venue, map_url, max_players, max_waitlist, duration_minutes, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-        .bind(form.weekday).bind(&form.time_local).bind(form.venue.trim()).bind(map_url).bind(form.max_players).bind(form.max_waitlist)
+        .bind(form.weekday).bind(time_local).bind(form.venue.trim()).bind(map_url).bind(form.max_players).bind(form.max_waitlist)
         .bind(form.duration_minutes.unwrap_or(DEFAULT_DURATION_MINUTES))
-        .bind(i64::from(form.is_active.is_some())).execute(&pool).await?;
+        .bind(i64::from(form.is_active.is_some())).execute(&pool).await.map_err(duplicate_schedule)?;
     Ok(identity_redirect(&headers, "/admin/schedule"))
 }
 
@@ -239,13 +256,13 @@ pub(crate) async fn update(
     headers: HeaderMap,
     Form(form): Form<ScheduleForm>,
 ) -> Result<Response, AppError> {
-    validate(&form)?;
+    let time_local = validate(&form)?;
     let map_url = crate::validate_map_url(form.map_url.as_deref())?;
     let revision = form.revision.ok_or(AppError::StaleSlot)?;
     let result = sqlx::query("UPDATE slot_schedules SET weekday=?, time_local=?, venue=?, map_url=COALESCE(?, map_url), max_players=?, max_waitlist=?, duration_minutes=COALESCE(?, duration_minutes), is_active=?, revision=revision+1 WHERE id=? AND revision=?")
-        .bind(form.weekday).bind(&form.time_local).bind(form.venue.trim()).bind(map_url).bind(form.max_players).bind(form.max_waitlist)
+        .bind(form.weekday).bind(time_local).bind(form.venue.trim()).bind(map_url).bind(form.max_players).bind(form.max_waitlist)
         .bind(form.duration_minutes)
-        .bind(i64::from(form.is_active.is_some())).bind(id).bind(revision).execute(&pool).await?;
+        .bind(i64::from(form.is_active.is_some())).bind(id).bind(revision).execute(&pool).await.map_err(duplicate_schedule)?;
     if result.rows_affected() != 1 {
         return Err(AppError::StaleSlot);
     }

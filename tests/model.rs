@@ -28,7 +28,7 @@ const SLOT_ID: i64 = 1;
 enum Action {
     Signup(i64),
     Cancel(i64),
-    Add { user: i64, waitlist: bool },
+    Add(i64),
     Move { user: i64, up: bool },
     Remove(i64),
     Promote(i64),
@@ -46,8 +46,7 @@ fn steps() -> impl Strategy<Value = Step> {
         prop_oneof![
             4 => user.clone().prop_map(Action::Signup),
             2 => user.clone().prop_map(Action::Cancel),
-            3 => (user.clone(), any::<bool>())
-                .prop_map(|(user, waitlist)| Action::Add { user, waitlist }),
+            3 => user.clone().prop_map(Action::Add),
             2 => (user.clone(), any::<bool>())
                 .prop_map(|(user, up)| Action::Move { user, up }),
             2 => user.clone().prop_map(Action::Remove),
@@ -104,20 +103,28 @@ impl Model {
         }
     }
 
+    /// Places a new member like a sign-up: a free player place first, then
+    /// the waitlist. Returns `None` when both lists are full.
+    fn place(&mut self, user: i64) -> Option<SignupOutcome> {
+        if self.players.len() < self.max_players {
+            self.players.push(user);
+            Some(SignupOutcome::AddedPlayer)
+        } else if self.waitlist.len() < self.max_waitlist {
+            self.waitlist.push(user);
+            Some(SignupOutcome::AddedWaitlist)
+        } else {
+            None
+        }
+    }
+
     fn apply(&mut self, step: Step) -> Outcome {
         match step.action {
             Action::Signup(user) => {
                 let outcome = if self.contains(user) {
                     SignupOutcome::AlreadySignedUp
-                } else if self.players.len() < self.max_players {
-                    // Explicit admin waitlist placement does not reserve player places.
-                    self.players.push(user);
+                } else if let Some(outcome) = self.place(user) {
                     self.revision += 1;
-                    SignupOutcome::AddedPlayer
-                } else if self.waitlist.len() < self.max_waitlist {
-                    self.waitlist.push(user);
-                    self.revision += 1;
-                    SignupOutcome::AddedWaitlist
+                    outcome
                 } else {
                     SignupOutcome::Full
                 };
@@ -149,22 +156,8 @@ impl Model {
 
     fn apply_admin(&mut self, action: Action) -> bool {
         match action {
-            Action::Add { user, waitlist } => {
-                if self.contains(user) {
-                    return false;
-                }
-                // An admin selects the list. Do not automatically fill player places.
-                let (list, capacity) = if waitlist {
-                    (&mut self.waitlist, self.max_waitlist)
-                } else {
-                    (&mut self.players, self.max_players)
-                };
-                if list.len() >= capacity {
-                    return false;
-                }
-                list.push(user);
-                true
-            }
+            // An admin add places the member like a sign-up, also after the start.
+            Action::Add(user) => !self.contains(user) && self.place(user).is_some(),
             Action::Move { user, up } => {
                 let Some(index) = self.waitlist.iter().position(|id| *id == user) else {
                     return false;
@@ -215,13 +208,9 @@ async fn execute(pool: &SqlitePool, step: Step, revision: i64) -> Outcome {
                     .unwrap(),
             );
         }
-        Action::Add { user, waitlist } => (
+        Action::Add(user) => (
             "/admin/slots/1/add".to_owned(),
-            format!(
-                "user_id={}&list={}",
-                fixture_id(user),
-                if waitlist { "waitlist" } else { "players" }
-            ),
+            format!("user_id={}", fixture_id(user)),
         ),
         Action::Move { user, up } => (
             format!("/admin/slots/1/move/{}", fixture_id(user)),
@@ -338,10 +327,6 @@ async fn scenario(max_players: usize, max_waitlist: usize, steps: &[Step]) {
             .await
             .unwrap();
     }
-    sqlx::query("UPDATE users SET is_admin = 1 WHERE id = x'00000000000000000000000000000001'")
-        .execute(&pool)
-        .await
-        .unwrap();
     sqlx::query("INSERT INTO admin_sessions (token, user_id, expires_at) VALUES ('model-session', x'00000000000000000000000000000001', unixepoch() + 3600)")
         .execute(&pool)
         .await
@@ -395,24 +380,22 @@ async fn explicit_admin_choices_and_reordered_cancellation() {
     use Action::{Add, Cancel, Move, Promote, Remove, Signup};
 
     let actions = [
-        Add {
-            user: 1,
-            waitlist: true,
-        },
-        Add {
-            user: 2,
-            waitlist: true,
-        },
-        Move { user: 2, up: true },
-        Promote(1), // Select the second waiter while a player place is free.
-        Signup(3),  // Fill a free place without changing the explicit waitlist.
-        Signup(4),
+        Add(1),    // A free place: member 1 becomes a player.
+        Signup(3), // The player list is full.
+        Add(2),    // Member 2 joins the waitlist.
+        Add(4),
+        Move { user: 4, up: true },
+        Promote(2), // Rejected: the player list is full.
         Signup(5),
         Move { user: 5, up: true },
-        Cancel(3), // Promote the reordered first waiter.
-        Remove(1),
-        Cancel(4),
+        Cancel(3), // Promote the reordered first waiter, member 4.
         Remove(2),
+        Remove(1), // Promote member 5.
+        Signup(6),
+        Signup(7),
+        Signup(8),
+        Add(2),    // Rejected: both lists are full.
+        Add(6),    // Rejected: duplicate.
         Signup(5), // Duplicate signup.
         Cancel(5),
         Cancel(5), // Repeated cancellation.

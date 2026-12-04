@@ -67,11 +67,7 @@
                     {% for user in users %}{% if !slot.has_user(user.id) %}<option value="{{ user.id }}">{{ user.name }}</option>{% endif %}{% endfor %}
                 </select>
             </div>
-            <label for="add-list-{{ slot.id }}">{{ lang.text.list }}</label>
-            <select id="add-list-{{ slot.id }}" name="list">
-                <option value="players">{{ lang.text.player_list }}</option><option value="waitlist">{{ lang.text.waitlist }}</option>
-            </select>
-            {% if !slot.waitlist.is_empty() %}<p class="muted">{{ lang.text.override_waitlist }}</p>{% endif %}
+            <p class="muted">{{ lang.text.admin_add_placement }}</p>
             <p class="muted">{{ lang.text.auto_promote_admin }}</p>
             <button class="btn btn-small" type="submit">{{ lang.text.add_member }}</button>
         </form>

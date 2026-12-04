@@ -8,20 +8,13 @@ use uuid::Uuid;
 
 use crate::{
     activity::{
-        ActivityKind, BookingActivity, BookingsChoice, ExtraDetails, GameEditDetails,
+        ActivityKind, BookingActivity, BookingList, BookingsChoice, ExtraDetails, GameEditDetails,
         RemovalReason, record_booking_at, record_game_edit,
     },
     error::{AppError, Problem},
     i18n::Locale,
     models::{RosterEntry, Slot, UserIdentity},
 };
-
-#[derive(Clone, Copy, Debug, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum RosterList {
-    Players,
-    Waitlist,
-}
 
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -59,14 +52,36 @@ async fn checked_admin_slot(
     Ok((row.try_get("max_players")?, row.try_get("max_waitlist")?))
 }
 
+/// Counts the players (`is_waitlist = 0`) or the waiters (`is_waitlist = 1`) of a game.
+async fn list_count(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    slot_id: i64,
+    is_waitlist: i64,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar("SELECT COUNT(*) FROM bookings WHERE slot_id = ? AND is_waitlist = ?")
+        .bind(slot_id)
+        .bind(is_waitlist)
+        .fetch_one(&mut **tx)
+        .await
+}
+
+/// Adds a member like a member sign-up and returns the list that they joined.
+///
+/// A free player place comes first, then a free waitlist place. Unlike a
+/// sign-up, an admin can also add a member after the game starts.
+///
+/// # Errors
+///
+/// Returns [`AppError::StaleSlot`] for an old revision, and
+/// [`Problem::ListsFull`] when both lists are full. Each error leaves the
+/// roster, the revision, and the activity log unchanged.
 pub(crate) async fn admin_add_member(
     pool: &SqlitePool,
     admin: AdminId,
     slot_id: i64,
     user_id: Uuid,
     revision: i64,
-    list: RosterList,
-) -> Result<(), AppError> {
+) -> Result<BookingList, AppError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let (max_players, max_waitlist) = checked_admin_slot(&mut tx, slot_id, revision).await?;
     let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id = ?)")
@@ -86,19 +101,17 @@ pub(crate) async fn admin_add_member(
     if duplicate {
         return Err(AppError::BadRequest(Problem::DuplicateMember));
     }
-    let (is_waitlist, capacity) = match list {
-        RosterList::Players => (0_i64, max_players),
-        RosterList::Waitlist => (1_i64, max_waitlist),
+    let players = list_count(&mut tx, slot_id, 0).await?;
+    let (list, count) = if players < max_players {
+        (BookingList::Players, players)
+    } else {
+        let waiters = list_count(&mut tx, slot_id, 1).await?;
+        if waiters >= max_waitlist {
+            return Err(AppError::BadRequest(Problem::ListsFull));
+        }
+        (BookingList::Waitlist, waiters)
     };
-    let count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM bookings WHERE slot_id = ? AND is_waitlist = ?")
-            .bind(slot_id)
-            .bind(is_waitlist)
-            .fetch_one(&mut *tx)
-            .await?;
-    if count >= capacity {
-        return Err(AppError::BadRequest(Problem::SelectedListFull));
-    }
+    let is_waitlist = i64::from(list == BookingList::Waitlist);
     let now = crate::clock::now();
     crate::themes::settle_before_roster_edit(&mut tx, slot_id, now).await?;
     sqlx::query(
@@ -119,7 +132,7 @@ pub(crate) async fn admin_add_member(
     .await?;
     increment_slot_revision(&mut tx, slot_id).await?;
     tx.commit().await?;
-    Ok(())
+    Ok(list)
 }
 
 pub(crate) async fn admin_move_waiter(
@@ -1473,14 +1486,11 @@ pub async fn find_user_by_name(
 ///
 /// Returns an error when insertion fails.
 pub async fn create_user(pool: &SqlitePool, name: &str) -> Result<UserIdentity, sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO users (id, name, is_admin) VALUES (?, ?, ?) ON CONFLICT(name) DO NOTHING",
-    )
-    .bind(Uuid::new_v4())
-    .bind(name)
-    .bind(0_i64)
-    .execute(pool)
-    .await?;
+    sqlx::query("INSERT INTO users (id, name) VALUES (?, ?) ON CONFLICT(name) DO NOTHING")
+        .bind(Uuid::new_v4())
+        .bind(name)
+        .execute(pool)
+        .await?;
 
     let row = sqlx::query("SELECT id, name FROM users WHERE name = ?")
         .bind(name)
@@ -2025,10 +2035,6 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO preview_seed (id) VALUES (1)")
-            .execute(&pool)
-            .await
-            .unwrap();
         seed_preview_roster(&pool).await.unwrap();
         let counts: (i64, i64) = sqlx::query_as(
             "SELECT SUM(is_waitlist = 0), SUM(is_waitlist = 1) FROM bookings WHERE slot_id = ?",
@@ -2055,9 +2061,8 @@ mod tests {
             .await
             .expect("in-memory db should initialize");
 
-        sqlx::query("INSERT INTO users (id,name, is_admin) VALUES (x'00000000000000000000000000000001', ?, ?)")
+        sqlx::query("INSERT INTO users (id, name) VALUES (x'00000000000000000000000000000001', ?)")
             .bind("Zed")
-            .bind(0_i64)
             .execute(&pool)
             .await
             .expect("user insert should succeed");
