@@ -11,7 +11,7 @@ The first process uses `PORT=0`. The fixture reads the assigned port from
 listener announcement before a health check.
 
 The fixture sets `HOOPLINE_TEST_NOW=2030-01-07T12:00:00Z`. Its default `legacy`
-seed keeps the migration users and creates three empty future games. It
+seed adds ten members (Alex to Jamali) and creates three empty future games. It
 disables generated schedules. Use `test.use({ seedProfile: 'last-spot' })` for
 one future game with 14 of 15 players. The `release` profile uses one active
 Monday schedule instead. Set the initial clock with `test.use({ now: '...' })`.

@@ -4,20 +4,17 @@ use chrono::{DateTime, Datelike, Days, NaiveDate, NaiveTime, SecondsFormat, Time
 use chrono_tz::Europe::Berlin;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow};
 use sqlx::{Row, SqlitePool};
+use uuid::Uuid;
 
 use crate::{
-    activity::{ActivityKind, BookingActivity, record_booking_at},
+    activity::{
+        ActivityKind, BookingActivity, BookingList, BookingsChoice, ExtraDetails, GameEditDetails,
+        RemovalReason, record_booking_at, record_game_edit,
+    },
     error::{AppError, Problem},
     i18n::Locale,
-    models::{Slot, UserIdentity},
+    models::{RosterEntry, Slot, UserIdentity},
 };
-
-#[derive(Clone, Copy, Debug, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum RosterList {
-    Players,
-    Waitlist,
-}
 
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -25,6 +22,19 @@ pub(crate) enum MoveDirection {
     Up,
     Down,
 }
+
+/// Identifies who changes a roster, with the member ID or the admin's member ID.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Actor {
+    /// A member changes their own booking. The start-time check applies.
+    Member(Uuid),
+    /// An admin changes a roster. Admins can edit games that have started.
+    Admin(AdminId),
+}
+
+/// The member ID of the acting admin. Get it from `AdminIdentity::admin_id()`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct AdminId(pub(crate) Uuid);
 
 async fn checked_admin_slot(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
@@ -42,13 +52,36 @@ async fn checked_admin_slot(
     Ok((row.try_get("max_players")?, row.try_get("max_waitlist")?))
 }
 
+/// Counts the players (`is_waitlist = 0`) or the waiters (`is_waitlist = 1`) of a game.
+async fn list_count(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    slot_id: i64,
+    is_waitlist: i64,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar("SELECT COUNT(*) FROM bookings WHERE slot_id = ? AND is_waitlist = ?")
+        .bind(slot_id)
+        .bind(is_waitlist)
+        .fetch_one(&mut **tx)
+        .await
+}
+
+/// Adds a member like a member sign-up and returns the list that they joined.
+///
+/// A free player place comes first, then a free waitlist place. Unlike a
+/// sign-up, an admin can also add a member after the game starts.
+///
+/// # Errors
+///
+/// Returns [`AppError::StaleSlot`] for an old revision, and
+/// [`Problem::ListsFull`] when both lists are full. Each error leaves the
+/// roster, the revision, and the activity log unchanged.
 pub(crate) async fn admin_add_member(
     pool: &SqlitePool,
+    admin: AdminId,
     slot_id: i64,
-    user_id: i64,
+    user_id: Uuid,
     revision: i64,
-    list: RosterList,
-) -> Result<(), AppError> {
+) -> Result<BookingList, AppError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let (max_players, max_waitlist) = checked_admin_slot(&mut tx, slot_id, revision).await?;
     let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id = ?)")
@@ -68,19 +101,17 @@ pub(crate) async fn admin_add_member(
     if duplicate {
         return Err(AppError::BadRequest(Problem::DuplicateMember));
     }
-    let (is_waitlist, capacity) = match list {
-        RosterList::Players => (0_i64, max_players),
-        RosterList::Waitlist => (1_i64, max_waitlist),
+    let players = list_count(&mut tx, slot_id, 0).await?;
+    let (list, count) = if players < max_players {
+        (BookingList::Players, players)
+    } else {
+        let waiters = list_count(&mut tx, slot_id, 1).await?;
+        if waiters >= max_waitlist {
+            return Err(AppError::BadRequest(Problem::ListsFull));
+        }
+        (BookingList::Waitlist, waiters)
     };
-    let count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM bookings WHERE slot_id = ? AND is_waitlist = ?")
-            .bind(slot_id)
-            .bind(is_waitlist)
-            .fetch_one(&mut *tx)
-            .await?;
-    if count >= capacity {
-        return Err(AppError::BadRequest(Problem::SelectedListFull));
-    }
+    let is_waitlist = i64::from(list == BookingList::Waitlist);
     let now = crate::clock::now();
     crate::themes::settle_before_roster_edit(&mut tx, slot_id, now).await?;
     sqlx::query(
@@ -93,15 +124,22 @@ pub(crate) async fn admin_add_member(
     .bind(now.to_rfc3339_opts(SecondsFormat::Micros, true))
     .execute(&mut *tx)
     .await?;
+    record_booking_at(
+        &mut tx,
+        BookingActivity::new(ActivityKind::AdminAdded, admin.0, user_id, slot_id),
+        now,
+    )
+    .await?;
     increment_slot_revision(&mut tx, slot_id).await?;
     tx.commit().await?;
-    Ok(())
+    Ok(list)
 }
 
 pub(crate) async fn admin_move_waiter(
     pool: &SqlitePool,
+    admin: AdminId,
     slot_id: i64,
-    user_id: i64,
+    user_id: Uuid,
     revision: i64,
     direction: MoveDirection,
 ) -> Result<(), AppError> {
@@ -139,6 +177,19 @@ pub(crate) async fn admin_move_waiter(
         .bind(user_id)
         .execute(&mut *tx)
         .await?;
+    record_booking_at(
+        &mut tx,
+        BookingActivity {
+            extra: ExtraDetails {
+                from_position: Some(position),
+                to_position: Some(other),
+                ..ExtraDetails::default()
+            },
+            ..BookingActivity::new(ActivityKind::AdminMoved, admin.0, user_id, slot_id)
+        },
+        crate::clock::now(),
+    )
+    .await?;
     increment_slot_revision(&mut tx, slot_id).await?;
     tx.commit().await?;
     Ok(())
@@ -150,35 +201,62 @@ pub(crate) struct GameEdit {
     pub datetime: DateTime<Utc>,
     pub venue: String,
     pub map_url: Option<String>,
-    pub clear_bookings: Option<bool>,
+    /// The new game length in minutes. `None` keeps the current length.
+    pub duration_minutes: Option<i64>,
+    /// What happens to existing bookings when the time or venue changes.
+    pub bookings: Option<BookingsChoice>,
 }
 
-pub(crate) async fn edit_game(pool: &SqlitePool, edit: &GameEdit) -> Result<(), AppError> {
+pub(crate) async fn edit_game(
+    pool: &SqlitePool,
+    admin: AdminId,
+    edit: &GameEdit,
+) -> Result<(), AppError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     checked_admin_slot(&mut tx, edit.slot_id, edit.revision).await?;
-    if edit.datetime <= crate::clock::now() {
+    let now = crate::clock::now();
+    if edit.datetime <= now {
         return Err(AppError::BadRequest(Problem::PastGameTime));
     }
-    let row = sqlx::query("SELECT datetime, venue, map_url, schedule_id FROM slots WHERE id = ?")
-        .bind(edit.slot_id)
-        .fetch_one(&mut *tx)
-        .await?;
+    let row = sqlx::query(
+        "SELECT datetime, venue, map_url, duration_minutes, schedule_id FROM slots WHERE id = ?",
+    )
+    .bind(edit.slot_id)
+    .fetch_one(&mut *tx)
+    .await?;
     let old_datetime: String = row.try_get("datetime")?;
     let old_venue: String = row.try_get("venue")?;
     let old_map_url: String = row.try_get("map_url")?;
     let map_url = edit.map_url.as_deref().unwrap_or(&old_map_url);
+    let old_duration: i64 = row.try_get("duration_minutes")?;
+    let duration = edit.duration_minutes.unwrap_or(old_duration);
     let old = DateTime::parse_from_rfc3339(&old_datetime)
         .map_err(|_| AppError::BadRequest(Problem::InvalidExistingTime))?;
-    if old.with_timezone(&Utc) <= crate::clock::now() {
+    let old = old.with_timezone(&Utc);
+    if old <= now {
         return Err(AppError::BadRequest(Problem::GameStarted));
     }
-    if old.with_timezone(&Utc) == edit.datetime && old_venue == edit.venue {
-        if old_map_url != map_url {
-            sqlx::query("UPDATE slots SET map_url = ?, revision = revision + 1 WHERE id = ?")
+    let mut details = GameEditDetails {
+        old_starts_at: old.to_rfc3339_opts(SecondsFormat::Micros, true),
+        new_starts_at: edit.datetime.to_rfc3339_opts(SecondsFormat::Micros, true),
+        old_venue: old_venue.clone(),
+        new_venue: edit.venue.clone(),
+        old_map_url: old_map_url.clone(),
+        new_map_url: map_url.to_owned(),
+        old_duration_minutes: Some(old_duration),
+        new_duration_minutes: Some(duration),
+        bookings: None,
+    };
+    if old == edit.datetime && old_venue == edit.venue {
+        // The start and venue stay, so bookings stay valid without a choice.
+        if old_map_url != map_url || old_duration != duration {
+            sqlx::query("UPDATE slots SET map_url = ?, duration_minutes = ?, revision = revision + 1 WHERE id = ?")
                 .bind(map_url)
+                .bind(duration)
                 .bind(edit.slot_id)
                 .execute(&mut *tx)
                 .await?;
+            record_game_edit(&mut tx, admin.0, edit.slot_id, old, &details, now).await?;
             tx.commit().await?;
         }
         return Ok(());
@@ -187,7 +265,7 @@ pub(crate) async fn edit_game(pool: &SqlitePool, edit: &GameEdit) -> Result<(), 
         .bind(edit.slot_id)
         .fetch_one(&mut *tx)
         .await?;
-    if count > 0 && edit.clear_bookings.is_none() {
+    if count > 0 && edit.bookings.is_none() {
         return Err(AppError::BadRequest(Problem::ChooseBookingAction));
     }
     let collision: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM slots WHERE id != ? AND venue = ? AND julianday(datetime) = julianday(?))")
@@ -205,16 +283,50 @@ pub(crate) async fn edit_game(pool: &SqlitePool, edit: &GameEdit) -> Result<(), 
         .execute(&mut *tx)
         .await?;
     }
-    if edit.clear_bookings == Some(true) {
-        sqlx::query("DELETE FROM bookings WHERE slot_id = ?")
-            .bind(edit.slot_id)
-            .execute(&mut *tx)
-            .await?;
+    details.bookings = edit.bookings;
+    if edit.bookings == Some(BookingsChoice::Clear) {
+        clear_bookings_for_edit(&mut tx, admin, edit.slot_id, now).await?;
     }
-    sqlx::query("UPDATE slots SET datetime = ?, venue = ?, map_url = ?, is_override = 1, revision = revision + 1 WHERE id = ?")
+    sqlx::query("UPDATE slots SET datetime = ?, venue = ?, map_url = ?, duration_minutes = ?, is_override = 1, revision = revision + 1 WHERE id = ?")
         .bind(edit.datetime.to_rfc3339_opts(SecondsFormat::Secs, true))
-        .bind(&edit.venue).bind(map_url).bind(edit.slot_id).execute(&mut *tx).await?;
+        .bind(&edit.venue).bind(map_url).bind(duration).bind(edit.slot_id).execute(&mut *tx).await?;
+    record_game_edit(&mut tx, admin.0, edit.slot_id, edit.datetime, &details, now).await?;
     tx.commit().await?;
+    Ok(())
+}
+
+/// Removes every booking of a moved game and logs one `admin.removed` row per member.
+async fn clear_bookings_for_edit(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    admin: AdminId,
+    slot_id: i64,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    // One row per member, so a member can find who removed them.
+    let members: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM bookings WHERE slot_id = ? ORDER BY is_waitlist, position",
+    )
+    .bind(slot_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    for member in members {
+        record_booking_at(
+            tx,
+            BookingActivity {
+                extra: ExtraDetails {
+                    reason: Some(RemovalReason::GameEditClear),
+                    ..ExtraDetails::default()
+                },
+                ..BookingActivity::new(ActivityKind::AdminRemoved, admin.0, member, slot_id)
+            },
+            now,
+        )
+        .await?;
+    }
+    sqlx::query("DELETE FROM bookings WHERE slot_id = ?")
+        .bind(slot_id)
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 
@@ -237,15 +349,6 @@ pub enum CancelOutcome {
     Started,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PromoteOutcome {
-    Promoted,
-    NotWaitlisted,
-    PlayerListFull,
-    SlotNotFound,
-    Stale,
-}
-
 #[derive(Clone, Debug)]
 struct SlotSchedule {
     id: i64,
@@ -255,6 +358,7 @@ struct SlotSchedule {
     map_url: String,
     max_players: i64,
     max_waitlist: i64,
+    duration_minutes: i64,
 }
 
 /// Initializes a `SQLite` pool, enables foreign keys, and runs migrations.
@@ -287,21 +391,7 @@ pub async fn init_pool(database_url: &str) -> Result<SqlitePool, sqlx::Error> {
     sqlx::query("PRAGMA foreign_keys = ON;")
         .execute(&pool)
         .await?;
-    let new_database: bool = sqlx::query_scalar(
-        "SELECT NOT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations')",
-    )
-    .fetch_one(&pool)
-    .await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
-    if new_database {
-        let mut tx = pool.begin().await?;
-        sqlx::query("DELETE FROM bookings")
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("DELETE FROM slots").execute(&mut *tx).await?;
-        sqlx::query("DELETE FROM users").execute(&mut *tx).await?;
-        tx.commit().await?;
-    }
 
     Ok(pool)
 }
@@ -360,22 +450,16 @@ pub(crate) async fn seed_preview_roster(pool: &SqlitePool) -> Result<(), sqlx::E
         "Paul Meyer",
         "Samira Ahmed",
     ];
-    let mut sample_ids = Vec::new();
     for name in names {
-        sqlx::query("INSERT INTO users (name) VALUES (?) ON CONFLICT(name) DO NOTHING")
+        sqlx::query("INSERT INTO users (id, name) VALUES (?, ?) ON CONFLICT(name) DO NOTHING")
+            .bind(Uuid::new_v4())
             .bind(name)
             .execute(&mut *tx)
             .await?;
-        let user_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE name = ?")
-            .bind(name)
-            .fetch_one(&mut *tx)
-            .await?;
-        sample_ids.push(user_id);
     }
-    let sample_ids =
-        serde_json::to_string(&sample_ids).expect("serializing sample user IDs cannot fail");
-    fill_preview_list(&mut tx, slot_id, 0, 15, &sample_ids).await?;
-    fill_preview_list(&mut tx, slot_id, 1, 2, &sample_ids).await?;
+    let sample_names = serde_json::to_string(&names).expect("serializing sample names cannot fail");
+    fill_preview_list(&mut tx, slot_id, 0, 15, &sample_names).await?;
+    fill_preview_list(&mut tx, slot_id, 1, 2, &sample_names).await?;
     let other_slots: Vec<(i64, i64)> = sqlx::query_as(
         "SELECT id, MIN(max_players, 3 + abs(random() % 5))
          FROM slots WHERE id != ? AND julianday(datetime) > julianday(?)",
@@ -385,7 +469,7 @@ pub(crate) async fn seed_preview_roster(pool: &SqlitePool) -> Result<(), sqlx::E
     .fetch_all(&mut *tx)
     .await?;
     for (other_slot, player_count) in other_slots {
-        fill_preview_list(&mut tx, other_slot, 0, player_count, &sample_ids).await?;
+        fill_preview_list(&mut tx, other_slot, 0, player_count, &sample_names).await?;
     }
     tx.commit().await?;
     Ok(())
@@ -396,7 +480,7 @@ async fn fill_preview_list(
     slot_id: i64,
     is_waitlist: i64,
     target: i64,
-    sample_ids: &str,
+    sample_names: &str,
 ) -> Result<(), sqlx::Error> {
     let (count, last_position): (i64, i64) = sqlx::query_as(
         "SELECT COUNT(*), COALESCE(MAX(position), 0) FROM bookings WHERE slot_id = ? AND is_waitlist = ?",
@@ -408,14 +492,14 @@ async fn fill_preview_list(
     let added = sqlx::query(
         "INSERT INTO bookings (slot_id, user_id, position, is_waitlist)
          SELECT ?, id, ? + row_number() OVER (), ?
-         FROM (SELECT id FROM users WHERE id IN (SELECT value FROM json_each(?))
+         FROM (SELECT id FROM users WHERE name IN (SELECT value FROM json_each(?))
                AND NOT EXISTS (SELECT 1 FROM bookings WHERE slot_id = ? AND user_id = users.id)
                ORDER BY random() LIMIT ?)",
     )
     .bind(slot_id)
     .bind(last_position)
     .bind(is_waitlist)
-    .bind(sample_ids)
+    .bind(sample_names)
     .bind(slot_id)
     .bind((target - count).max(0))
     .execute(&mut **tx)
@@ -431,25 +515,86 @@ pub(crate) struct GenerationReport {
     pub warnings: Vec<GenerationWarning>,
 }
 
-pub(crate) enum GenerationWarning {
-    InvalidTime { venue: String, date: NaiveDate },
-    Duplicate { venue: String, date: NaiveDate },
+/// Why generation skipped a game.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SkipReason {
+    /// The local time does not exist or is ambiguous because of daylight saving.
+    InvalidTime,
+    /// Another generated game uses this time and venue.
+    Duplicate,
+}
+
+impl SkipReason {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::InvalidTime => "invalid",
+            Self::Duplicate => "duplicate",
+        }
+    }
+
+    fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "invalid" => Some(Self::InvalidTime),
+            "duplicate" => Some(Self::Duplicate),
+            _ => None,
+        }
+    }
+}
+
+/// One game that generation skipped.
+pub(crate) struct GenerationWarning {
+    pub reason: SkipReason,
+    pub schedule_id: i64,
+    pub venue: String,
+    pub date: NaiveDate,
 }
 
 impl GenerationWarning {
+    /// Encodes the warning as `reason,date,schedule_id` for a redirect query.
+    ///
+    /// The query holds only typed values. The venue is not included; the
+    /// schedule page reads it from the schedule.
+    pub(crate) fn to_query(&self) -> String {
+        format!("{},{},{}", self.reason.code(), self.date, self.schedule_id)
+    }
+
+    /// Decodes a value from [`Self::to_query`].
+    ///
+    /// `venue_of` returns the venue of a schedule ID. Returns `None` for a
+    /// malformed value or an unknown schedule.
+    pub(crate) fn from_query(
+        value: &str,
+        venue_of: impl Fn(i64) -> Option<String>,
+    ) -> Option<Self> {
+        let mut parts = value.split(',');
+        let reason = SkipReason::from_code(parts.next()?)?;
+        let date = parts.next()?.parse().ok()?;
+        let schedule_id = parts.next()?.parse().ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            reason,
+            schedule_id,
+            venue: venue_of(schedule_id)?,
+            date,
+        })
+    }
+
     pub(crate) fn message(&self, locale: Locale) -> String {
-        match (self, locale) {
-            (Self::InvalidTime { venue, date }, Locale::En) => {
+        let Self { venue, date, .. } = self;
+        match (self.reason, locale) {
+            (SkipReason::InvalidTime, Locale::En) => {
                 format!("Skipped {venue} on {date}: local time is invalid or ambiguous.")
             }
-            (Self::Duplicate { venue, date }, Locale::En) => {
+            (SkipReason::Duplicate, Locale::En) => {
                 format!("Skipped {venue} on {date}: another game uses this time and location.")
             }
-            (Self::InvalidTime { venue, date }, Locale::De) => format!(
+            (SkipReason::InvalidTime, Locale::De) => format!(
                 "{venue} am {} übersprungen: Die Uhrzeit ist ungültig oder nicht eindeutig.",
                 date.format("%d.%m.%Y")
             ),
-            (Self::Duplicate { venue, date }, Locale::De) => format!(
+            (SkipReason::Duplicate, Locale::De) => format!(
                 "{venue} am {} übersprungen: An diesem Ort findet zur selben Zeit bereits ein Spiel statt.",
                 date.format("%d.%m.%Y")
             ),
@@ -500,7 +645,9 @@ pub(crate) async fn create_upcoming_slots_report(
                 .from_local_datetime(&target_date.and_time(time))
                 .single()
             else {
-                warnings.push(GenerationWarning::InvalidTime {
+                warnings.push(GenerationWarning {
+                    reason: SkipReason::InvalidTime,
+                    schedule_id: schedule.id,
                     venue: schedule.venue.clone(),
                     date: target_date,
                 });
@@ -516,45 +663,16 @@ pub(crate) async fn create_upcoming_slots_report(
                 .bind(&schedule.venue).bind(&datetime).bind(schedule.id).bind(target_date.to_string())
                 .fetch_one(&mut *tx).await?;
             if collision {
-                warnings.push(GenerationWarning::Duplicate {
+                warnings.push(GenerationWarning {
+                    reason: SkipReason::Duplicate,
+                    schedule_id: schedule.id,
                     venue: schedule.venue.clone(),
                     date: target_date,
                 });
                 continue;
             }
-            // Keep existing booked slots, including slots created under the old UTC schedule.
-            let day_start = Berlin
-                .from_local_datetime(&target_date.and_time(NaiveTime::MIN))
-                .single()
-                .ok_or_else(|| sqlx::Error::Protocol("invalid local date".into()))?;
-            let day_end = Berlin
-                .from_local_datetime(&(target_date + Days::new(1)).and_time(NaiveTime::MIN))
-                .single()
-                .ok_or_else(|| sqlx::Error::Protocol("invalid local date".into()))?;
-            let result = sqlx::query(
-                "INSERT INTO slots (datetime, venue, map_url, max_players, max_waitlist, schedule_id, occurrence_date)
-                 SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (
-                     SELECT 1 FROM slots WHERE schedule_id IS NULL AND venue = ?
-                     AND julianday(datetime) >= julianday(?) AND julianday(datetime) < julianday(?)
-                 ) AND NOT EXISTS (
-                     SELECT 1 FROM slot_generation_exclusions WHERE venue = ? AND local_date = ?
-                 ) ON CONFLICT DO NOTHING",
-            )
-            .bind(datetime)
-            .bind(&schedule.venue)
-            .bind(&schedule.map_url)
-            .bind(schedule.max_players)
-            .bind(schedule.max_waitlist)
-            .bind(schedule.id)
-            .bind(target_date.to_string())
-            .bind(&schedule.venue)
-            .bind(day_start.to_rfc3339())
-            .bind(day_end.to_rfc3339())
-            .bind(&schedule.venue)
-            .bind(target_date.to_string())
-            .execute(&mut *tx)
-            .await?;
-            created_count += i64::try_from(result.rows_affected()).unwrap_or_default();
+            let created = insert_generated_slot(&mut tx, schedule, &datetime, target_date).await?;
+            created_count += i64::try_from(created).unwrap_or_default();
         }
     }
 
@@ -563,6 +681,51 @@ pub(crate) async fn create_upcoming_slots_report(
         created: created_count,
         warnings,
     })
+}
+
+/// Inserts one generated game unless a manual game or an exclusion covers that date.
+///
+/// Returns the number of inserted rows, 0 or 1.
+async fn insert_generated_slot(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    schedule: &SlotSchedule,
+    datetime: &str,
+    target_date: NaiveDate,
+) -> Result<u64, sqlx::Error> {
+    // Keep existing booked slots, including slots created under the old UTC schedule.
+    let day_start = Berlin
+        .from_local_datetime(&target_date.and_time(NaiveTime::MIN))
+        .single()
+        .ok_or_else(|| sqlx::Error::Protocol("invalid local date".into()))?;
+    let day_end = Berlin
+        .from_local_datetime(&(target_date + Days::new(1)).and_time(NaiveTime::MIN))
+        .single()
+        .ok_or_else(|| sqlx::Error::Protocol("invalid local date".into()))?;
+    let result = sqlx::query(
+        "INSERT INTO slots (datetime, venue, map_url, max_players, max_waitlist, duration_minutes, schedule_id, occurrence_date)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (
+             SELECT 1 FROM slots WHERE schedule_id IS NULL AND venue = ?
+             AND julianday(datetime) >= julianday(?) AND julianday(datetime) < julianday(?)
+         ) AND NOT EXISTS (
+             SELECT 1 FROM slot_generation_exclusions WHERE venue = ? AND local_date = ?
+         ) ON CONFLICT DO NOTHING",
+    )
+    .bind(datetime)
+    .bind(&schedule.venue)
+    .bind(&schedule.map_url)
+    .bind(schedule.max_players)
+    .bind(schedule.max_waitlist)
+    .bind(schedule.duration_minutes)
+    .bind(schedule.id)
+    .bind(target_date.to_string())
+    .bind(&schedule.venue)
+    .bind(day_start.to_rfc3339())
+    .bind(day_end.to_rfc3339())
+    .bind(&schedule.venue)
+    .bind(target_date.to_string())
+    .execute(&mut **tx)
+    .await?;
+    Ok(result.rows_affected())
 }
 
 /// Returns slots with booking names split into players and waitlist.
@@ -593,6 +756,7 @@ pub async fn list_slots_at(
             s.map_url,
             s.max_players,
             s.max_waitlist,
+            s.duration_minutes,
             b.is_waitlist,
             b.user_id,
             u.name
@@ -637,6 +801,7 @@ pub async fn find_slot(pool: &SqlitePool, slot_id: i64) -> Result<Option<Slot>, 
             s.map_url,
             s.max_players,
             s.max_waitlist,
+            s.duration_minutes,
             b.is_waitlist,
             b.user_id,
             u.name
@@ -656,6 +821,7 @@ pub async fn find_slot(pool: &SqlitePool, slot_id: i64) -> Result<Option<Slot>, 
 }
 
 /// Signs up a user to either player list or waitlist for a slot.
+/// Used by integration tests.
 ///
 /// # Errors
 ///
@@ -663,7 +829,7 @@ pub async fn find_slot(pool: &SqlitePool, slot_id: i64) -> Result<Option<Slot>, 
 pub async fn signup_for_slot(
     pool: &SqlitePool,
     slot_id: i64,
-    user_id: i64,
+    user_id: Uuid,
 ) -> Result<SignupOutcome, sqlx::Error> {
     Ok(signup_with_push(pool, slot_id, user_id, None).await?.0)
 }
@@ -671,7 +837,7 @@ pub async fn signup_for_slot(
 pub(crate) async fn signup_with_push(
     pool: &SqlitePool,
     slot_id: i64,
-    user_id: i64,
+    user_id: Uuid,
     binding: Option<&crate::push::Binding>,
 ) -> Result<(SignupOutcome, Option<crate::push::BindOutcome>), sqlx::Error> {
     signup_with_clock(pool, slot_id, user_id, binding, crate::clock::now).await
@@ -680,7 +846,7 @@ pub(crate) async fn signup_with_push(
 async fn signup_with_clock(
     pool: &SqlitePool,
     slot_id: i64,
-    user_id: i64,
+    user_id: Uuid,
     binding: Option<&crate::push::Binding>,
     clock: impl FnOnce() -> DateTime<Utc>,
 ) -> Result<(SignupOutcome, Option<crate::push::BindOutcome>), sqlx::Error> {
@@ -728,13 +894,7 @@ async fn signup_with_clock(
         increment_slot_revision(&mut tx, slot_id).await?;
         record_booking_at(
             &mut tx,
-            BookingActivity {
-                kind: ActivityKind::SignedUp,
-                actor_user_id: user_id,
-                subject_user_id: user_id,
-                slot_id,
-                caused_by_activity_id: None,
-            },
+            BookingActivity::new(ActivityKind::SignedUp, user_id, user_id, slot_id),
             now,
         )
         .await?;
@@ -760,13 +920,7 @@ async fn signup_with_clock(
         increment_slot_revision(&mut tx, slot_id).await?;
         record_booking_at(
             &mut tx,
-            BookingActivity {
-                kind: ActivityKind::SignedUp,
-                actor_user_id: user_id,
-                subject_user_id: user_id,
-                slot_id,
-                caused_by_activity_id: None,
-            },
+            BookingActivity::new(ActivityKind::SignedUp, user_id, user_id, slot_id),
             now,
         )
         .await?;
@@ -784,7 +938,7 @@ async fn signup_with_clock(
 
 async fn bind_without_blocking_booking(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    user_id: i64,
+    user_id: Uuid,
     binding: &crate::push::Binding,
 ) -> Result<crate::push::BindOutcome, sqlx::Error> {
     sqlx::query("SAVEPOINT push_binding")
@@ -810,42 +964,49 @@ async fn bind_without_blocking_booking(
 pub async fn cancel_booking_for_slot(
     pool: &SqlitePool,
     slot_id: i64,
-    user_id: i64,
+    user_id: Uuid,
 ) -> Result<CancelOutcome, sqlx::Error> {
     cancel_booking(
         pool,
         slot_id,
         user_id,
         None,
-        Some(user_id),
+        Actor::Member(user_id),
         crate::clock::now,
     )
     .await
 }
 
+/// Removes a member's booking as an admin, also from a game that has started.
 pub(crate) async fn cancel_booking_checked(
     pool: &SqlitePool,
+    admin: AdminId,
     slot_id: i64,
-    user_id: i64,
+    user_id: Uuid,
     revision: Option<i64>,
 ) -> Result<CancelOutcome, sqlx::Error> {
-    // This entry point is for administrative removal, not player cancellation.
-    cancel_booking(pool, slot_id, user_id, revision, None, crate::clock::now).await
+    cancel_booking(
+        pool,
+        slot_id,
+        user_id,
+        revision,
+        Actor::Admin(admin),
+        crate::clock::now,
+    )
+    .await
 }
 
 async fn cancel_booking(
     pool: &SqlitePool,
     slot_id: i64,
-    user_id: i64,
+    user_id: Uuid,
     revision: Option<i64>,
-    actor_user_id: Option<i64>,
+    actor: Actor,
     clock: impl FnOnce() -> DateTime<Utc>,
 ) -> Result<CancelOutcome, sqlx::Error> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = clock();
-    if let Some(outcome) =
-        cancellation_slot_status(&mut tx, slot_id, revision, actor_user_id.map(|_| now)).await?
-    {
+    if let Some(outcome) = cancellation_slot_status(&mut tx, slot_id, revision, actor, now).await? {
         return Ok(outcome);
     }
 
@@ -865,25 +1026,18 @@ async fn cancel_booking(
         booking.try_get("is_waitlist")?,
     );
 
-    let cancellation_id = if let Some(actor_user_id) = actor_user_id {
-        Some(
-            record_booking_at(
-                &mut tx,
-                BookingActivity {
-                    kind: ActivityKind::Cancelled,
-                    actor_user_id,
-                    subject_user_id: user_id,
-                    slot_id,
-                    caused_by_activity_id: None,
-                },
-                now,
-            )
-            .await?,
-        )
-    } else {
-        crate::themes::settle_before_roster_edit(&mut tx, slot_id, now).await?;
-        None
+    // Admin actions use `admin.*` kinds. Theme awards read `booking.cancelled`
+    // and `booking.promoted`, so reusing those kinds would change award counts.
+    let activity = match actor {
+        Actor::Member(member_id) => {
+            BookingActivity::new(ActivityKind::Cancelled, member_id, user_id, slot_id)
+        }
+        Actor::Admin(admin) => {
+            crate::themes::settle_before_roster_edit(&mut tx, slot_id, now).await?;
+            BookingActivity::new(ActivityKind::AdminRemoved, admin.0, user_id, slot_id)
+        }
     };
+    let cancellation_id = record_booking_at(&mut tx, activity, now).await?;
 
     sqlx::query("DELETE FROM bookings WHERE id = ?")
         .bind(booking_id)
@@ -902,7 +1056,7 @@ async fn cancel_booking(
     .await?;
 
     if is_waitlist == 0 {
-        promote_first_waiter(&mut tx, slot_id, actor_user_id.zip(cancellation_id), now).await?;
+        promote_first_waiter(&mut tx, slot_id, actor, cancellation_id, now).await?;
     }
     increment_slot_revision(&mut tx, slot_id).await?;
     tx.commit().await?;
@@ -912,7 +1066,8 @@ async fn cancel_booking(
 async fn promote_first_waiter(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     slot_id: i64,
-    cancellation: Option<(i64, i64)>,
+    actor: Actor,
+    cancellation_id: i64,
     now: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
     let waitlist_top = sqlx::query(
@@ -926,20 +1081,24 @@ async fn promote_first_waiter(
     .fetch_optional(&mut **tx)
     .await?;
     if let Some(waitlist_top) = waitlist_top {
-        if let Some((actor_user_id, cancellation_id)) = cancellation {
-            record_booking_at(
-                tx,
-                BookingActivity {
-                    kind: ActivityKind::Promoted,
+        let (kind, actor_user_id) = match actor {
+            Actor::Member(member_id) => (ActivityKind::Promoted, member_id),
+            Actor::Admin(admin) => (ActivityKind::AdminAutoPromoted, admin.0),
+        };
+        record_booking_at(
+            tx,
+            BookingActivity {
+                caused_by_activity_id: Some(cancellation_id),
+                ..BookingActivity::new(
+                    kind,
                     actor_user_id,
-                    subject_user_id: waitlist_top.try_get("user_id")?,
+                    waitlist_top.try_get("user_id")?,
                     slot_id,
-                    caused_by_activity_id: Some(cancellation_id),
-                },
-                now,
-            )
-            .await?;
-        }
+                )
+            },
+            now,
+        )
+        .await?;
         let promoted_booking_id: i64 = waitlist_top.try_get("id")?;
         let promoted_waitlist_position: i64 = waitlist_top.try_get("position")?;
 
@@ -1001,99 +1160,6 @@ async fn enqueue_promotion(
     Ok(())
 }
 
-/// Promotes a waitlisted user into the player list.
-///
-/// # Errors
-///
-/// Returns an error when querying or writing booking data fails.
-pub async fn promote_waitlist_user(
-    pool: &SqlitePool,
-    slot_id: i64,
-    user_id: i64,
-) -> Result<PromoteOutcome, sqlx::Error> {
-    promote_waitlist_checked(pool, slot_id, user_id, None).await
-}
-
-pub(crate) async fn promote_waitlist_checked(
-    pool: &SqlitePool,
-    slot_id: i64,
-    user_id: i64,
-    revision: Option<i64>,
-) -> Result<PromoteOutcome, sqlx::Error> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let slot = sqlx::query("SELECT max_players, revision FROM slots WHERE id = ?")
-        .bind(slot_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-    let Some(slot) = slot else {
-        return Ok(PromoteOutcome::SlotNotFound);
-    };
-    if let Some(revision) = revision
-        && slot.try_get::<i64, _>("revision")? != revision
-    {
-        return Ok(PromoteOutcome::Stale);
-    }
-    let max_players: i64 = slot.try_get("max_players")?;
-
-    let player_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM bookings WHERE slot_id = ? AND is_waitlist = 0")
-            .bind(slot_id)
-            .fetch_one(&mut *tx)
-            .await?;
-    if player_count >= max_players {
-        return Ok(PromoteOutcome::PlayerListFull);
-    }
-
-    let waitlist_booking = sqlx::query(
-        "SELECT id, position
-         FROM bookings
-         WHERE slot_id = ? AND user_id = ? AND is_waitlist = 1",
-    )
-    .bind(slot_id)
-    .bind(user_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some(waitlist_booking) = waitlist_booking else {
-        return Ok(PromoteOutcome::NotWaitlisted);
-    };
-    let booking_id: i64 = waitlist_booking.try_get("id")?;
-    let old_waitlist_position: i64 = waitlist_booking.try_get("position")?;
-
-    let next_player_position: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(MAX(position), 0) + 1 FROM bookings WHERE slot_id = ? AND is_waitlist = 0",
-    )
-    .bind(slot_id)
-    .fetch_one(&mut *tx)
-    .await?;
-
-    crate::themes::settle_before_roster_edit(&mut tx, slot_id, crate::clock::now()).await?;
-    sqlx::query(
-        "UPDATE bookings
-         SET is_waitlist = 0, position = ?
-         WHERE id = ?",
-    )
-    .bind(next_player_position)
-    .bind(booking_id)
-    .execute(&mut *tx)
-    .await?;
-
-    enqueue_promotion(&mut tx, booking_id).await?;
-
-    sqlx::query(
-        "UPDATE bookings
-         SET position = position - 1
-         WHERE slot_id = ? AND is_waitlist = 1 AND position > ?",
-    )
-    .bind(slot_id)
-    .bind(old_waitlist_position)
-    .execute(&mut *tx)
-    .await?;
-
-    increment_slot_revision(&mut tx, slot_id).await?;
-    tx.commit().await?;
-    Ok(PromoteOutcome::Promoted)
-}
-
 async fn increment_slot_revision(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     slot_id: i64,
@@ -1109,12 +1175,13 @@ async fn cancellation_slot_status(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     slot_id: i64,
     revision: Option<i64>,
-    member_now: Option<DateTime<Utc>>,
+    actor: Actor,
+    now: DateTime<Utc>,
 ) -> Result<Option<CancelOutcome>, sqlx::Error> {
     let slot = sqlx::query(
         "SELECT revision, julianday(datetime) <= julianday(?) AS started FROM slots WHERE id = ?",
     )
-    .bind(member_now.map(|now| now.to_rfc3339_opts(SecondsFormat::Micros, true)))
+    .bind(now.to_rfc3339_opts(SecondsFormat::Micros, true))
     .bind(slot_id)
     .fetch_optional(&mut **tx)
     .await?;
@@ -1126,17 +1193,19 @@ async fn cancellation_slot_status(
     {
         return Ok(Some(CancelOutcome::Stale));
     }
-    if slot.try_get::<Option<bool>, _>("started")? == Some(true) {
-        return Ok(Some(CancelOutcome::Started));
+    // Members cannot cancel after the start. Admins can still correct the roster.
+    let started = slot.try_get::<Option<bool>, _>("started")? == Some(true);
+    match actor {
+        Actor::Member(_) if started => Ok(Some(CancelOutcome::Started)),
+        Actor::Member(_) | Actor::Admin(_) => Ok(None),
     }
-    Ok(None)
 }
 
 async fn list_active_slot_schedules(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
 ) -> Result<Vec<SlotSchedule>, sqlx::Error> {
     let rows = sqlx::query(
-        "SELECT id, weekday, time_local, venue, map_url, max_players, max_waitlist
+        "SELECT id, weekday, time_local, venue, map_url, max_players, max_waitlist, duration_minutes
          FROM slot_schedules
          WHERE is_active = 1",
     )
@@ -1153,6 +1222,7 @@ async fn list_active_slot_schedules(
                 map_url: row.try_get("map_url")?,
                 max_players: row.try_get("max_players")?,
                 max_waitlist: row.try_get("max_waitlist")?,
+                duration_minutes: row.try_get("duration_minutes")?,
             })
         })
         .collect()
@@ -1181,35 +1251,39 @@ fn slots_from_rows(rows: Vec<SqliteRow>) -> Result<Vec<Slot>, sqlx::Error> {
             if let Some(finished) = current_slot.take() {
                 slots.push(finished);
             }
+            let datetime: String = row.get("datetime");
+            // Parse once. An invalid time stays `None` and counts as started.
+            let starts_at = DateTime::parse_from_rfc3339(&datetime)
+                .ok()
+                .map(|time| time.with_timezone(&Utc));
             current_slot = Some(Slot {
                 id: slot_id,
                 revision: row.get("revision"),
                 is_override: row.get::<i64, _>("is_override") != 0,
-                datetime: row.get("datetime"),
+                datetime,
+                starts_at,
                 venue: row.get("venue"),
                 map_url: row.get("map_url"),
                 max_players: usize::try_from(row.try_get::<i64, _>("max_players")?)
                     .map_err(|error| sqlx::Error::Decode(Box::new(error)))?,
                 max_waitlist: usize::try_from(row.try_get::<i64, _>("max_waitlist")?)
                     .map_err(|error| sqlx::Error::Decode(Box::new(error)))?,
+                duration_minutes: row.try_get("duration_minutes")?,
                 players: Vec::new(),
-                player_user_ids: Vec::new(),
                 waitlist: Vec::new(),
-                waitlist_user_ids: Vec::new(),
             });
         }
 
         let maybe_name: Option<String> = row.try_get("name")?;
         if let Some(name) = maybe_name {
             let is_waitlist: i64 = row.get("is_waitlist");
-            let user_id: i64 = row.get("user_id");
+            let user_id: Uuid = row.get("user_id");
             if let Some(slot) = current_slot.as_mut() {
+                let entry = RosterEntry { user_id, name };
                 if is_waitlist == 1 {
-                    slot.waitlist.push(name);
-                    slot.waitlist_user_ids.push(user_id);
+                    slot.waitlist.push(entry);
                 } else {
-                    slot.players.push(name);
-                    slot.player_user_ids.push(user_id);
+                    slot.players.push(entry);
                 }
             }
         }
@@ -1228,7 +1302,7 @@ fn slots_from_rows(rows: Vec<SqliteRow>) -> Result<Vec<Slot>, sqlx::Error> {
 ///
 /// Returns an error when user querying or row decoding fails.
 pub async fn list_users(pool: &SqlitePool) -> Result<Vec<UserIdentity>, sqlx::Error> {
-    let rows = sqlx::query("SELECT id, name, is_admin FROM users ORDER BY name ASC")
+    let rows = sqlx::query("SELECT id, name FROM users ORDER BY name ASC")
         .fetch_all(pool)
         .await?;
 
@@ -1237,7 +1311,7 @@ pub async fn list_users(pool: &SqlitePool) -> Result<Vec<UserIdentity>, sqlx::Er
             Ok(UserIdentity {
                 id: row.try_get("id")?,
                 name: row.try_get("name")?,
-                is_admin: row.try_get::<i64, _>("is_admin")? == 1,
+                has_admin_session: false,
             })
         })
         .collect()
@@ -1250,9 +1324,9 @@ pub async fn list_users(pool: &SqlitePool) -> Result<Vec<UserIdentity>, sqlx::Er
 /// Returns an error when querying fails.
 pub async fn find_user_by_id(
     pool: &SqlitePool,
-    user_id: i64,
+    user_id: Uuid,
 ) -> Result<Option<UserIdentity>, sqlx::Error> {
-    let row = sqlx::query("SELECT id, name, is_admin FROM users WHERE id = ?")
+    let row = sqlx::query("SELECT id, name FROM users WHERE id = ?")
         .bind(user_id)
         .fetch_optional(pool)
         .await?;
@@ -1261,13 +1335,14 @@ pub async fn find_user_by_id(
         Ok(UserIdentity {
             id: record.try_get("id")?,
             name: record.try_get("name")?,
-            is_admin: record.try_get::<i64, _>("is_admin")? == 1,
+            has_admin_session: false,
         })
     })
     .transpose()
 }
 
 /// Finds a user by display name.
+/// Used by integration tests.
 ///
 /// # Errors
 ///
@@ -1276,36 +1351,36 @@ pub async fn find_user_by_name(
     pool: &SqlitePool,
     name: &str,
 ) -> Result<Option<UserIdentity>, sqlx::Error> {
-    let row = sqlx::query(
-        "SELECT id, name, is_admin FROM users WHERE name = ? COLLATE NOCASE ORDER BY id LIMIT 1",
-    )
-    .bind(name)
-    .fetch_optional(pool)
-    .await?;
+    let row =
+        sqlx::query("SELECT id, name FROM users WHERE name = ? COLLATE NOCASE ORDER BY id LIMIT 1")
+            .bind(name)
+            .fetch_optional(pool)
+            .await?;
 
     row.map(|record| {
         Ok(UserIdentity {
             id: record.try_get("id")?,
             name: record.try_get("name")?,
-            is_admin: record.try_get::<i64, _>("is_admin")? == 1,
+            has_admin_session: false,
         })
     })
     .transpose()
 }
 
 /// Creates a user with the provided display name.
+/// Used by integration tests.
 ///
 /// # Errors
 ///
 /// Returns an error when insertion fails.
 pub async fn create_user(pool: &SqlitePool, name: &str) -> Result<UserIdentity, sqlx::Error> {
-    sqlx::query("INSERT INTO users (name, is_admin) VALUES (?, ?) ON CONFLICT(name) DO NOTHING")
+    sqlx::query("INSERT INTO users (id, name) VALUES (?, ?) ON CONFLICT(name) DO NOTHING")
+        .bind(Uuid::new_v4())
         .bind(name)
-        .bind(0_i64)
         .execute(pool)
         .await?;
 
-    let row = sqlx::query("SELECT id, name, is_admin FROM users WHERE name = ?")
+    let row = sqlx::query("SELECT id, name FROM users WHERE name = ?")
         .bind(name)
         .fetch_one(pool)
         .await?;
@@ -1313,7 +1388,7 @@ pub async fn create_user(pool: &SqlitePool, name: &str) -> Result<UserIdentity, 
     Ok(UserIdentity {
         id: row.try_get("id")?,
         name: row.try_get("name")?,
-        is_admin: row.try_get::<i64, _>("is_admin")? == 1,
+        has_admin_session: false,
     })
 }
 
@@ -1325,19 +1400,138 @@ mod tests {
     use sqlx::Row;
 
     use super::{create_upcoming_slots, init_pool, seed_preview_roster};
+    use uuid::Uuid;
+
+    fn player(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
+
+    #[test]
+    fn generation_warnings_survive_the_redirect_query() {
+        use super::{GenerationWarning, SkipReason};
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let venue_of = |id| (id == 4).then(|| "Court, Hall 2".to_owned());
+        for reason in [SkipReason::Duplicate, SkipReason::InvalidTime] {
+            let warning = GenerationWarning {
+                reason,
+                schedule_id: 4,
+                venue: "Court, Hall 2".into(),
+                date,
+            };
+            // Only typed values travel in the URL.
+            assert!(!warning.to_query().contains("Court"));
+            let decoded = GenerationWarning::from_query(&warning.to_query(), venue_of).unwrap();
+            assert_eq!(
+                decoded.message(crate::i18n::Locale::En),
+                warning.message(crate::i18n::Locale::En)
+            );
+        }
+        for value in [
+            "other,2026-12-10,4",
+            "duplicate,not-a-date,4",
+            "duplicate,2026-12-10,5",
+            "duplicate,2026-12-10,4,Injected text",
+            "duplicate,2026-12-10,Court",
+        ] {
+            assert!(
+                GenerationWarning::from_query(value, venue_of).is_none(),
+                "{value}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn new_database_has_the_recurring_schedules_and_release_time() {
+        let pool = init_pool("sqlite::memory:").await.unwrap();
+        let schedules: Vec<(i64, String, String, i64, i64, i64, bool)> = sqlx::query_as(
+            "SELECT weekday, time_local, venue, duration_minutes, max_players, max_waitlist, is_active
+             FROM slot_schedules ORDER BY weekday",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        // Monday 20:00-22:00, Tuesday 20:00-21:45 and Thursday 20:00-22:00.
+        assert_eq!(
+            schedules,
+            vec![
+                (1, "20:00".into(), "Ceci 2".into(), 120, 15, 5, true),
+                (2, "20:00".into(), "Ceci".into(), 105, 15, 5, true),
+                (4, "20:00".into(), "Diesterweg".into(), 120, 15, 5, true),
+            ]
+        );
+        let map_urls: Vec<(i64, String)> =
+            sqlx::query_as("SELECT weekday, map_url FROM slot_schedules ORDER BY weekday")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            map_urls,
+            vec![
+                (1, "https://maps.app.goo.gl/zeZXyWr8bHDot9Qg6".into()),
+                (
+                    2,
+                    "https://www.google.com/maps/search/?api=1&query=Ceciliengymnasium+Halle+1%2C+Niederm%C3%BChlenkamp+5%2C+33604+Bielefeld".into()
+                ),
+                (
+                    4,
+                    "https://www.google.com/maps/search/?api=1&query=Diesterwegschule%2C+Rohrteichstra%C3%9Fe+73%2C+33602+Bielefeld".into()
+                ),
+            ]
+        );
+        let release: (String, i64) =
+            sqlx::query_as("SELECT sunday_release_time, revision FROM schedule_settings")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(release, ("19:00".into(), 0));
+
+        // Generated games take the venue, the local time and the length of their schedule.
+        let now = Utc.with_ymd_and_hms(2030, 1, 6, 18, 30, 0).unwrap();
+        assert!(create_upcoming_slots(&pool, now).await.unwrap() > 0);
+        let games: Vec<(String, String, String, i64)> = sqlx::query_as(
+            "SELECT occurrence_date, datetime, venue, duration_minutes FROM slots
+             WHERE occurrence_date BETWEEN '2030-01-07' AND '2030-01-13' ORDER BY occurrence_date",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            games,
+            vec![
+                (
+                    "2030-01-07".into(),
+                    "2030-01-07T19:00:00Z".into(),
+                    "Ceci 2".into(),
+                    120
+                ),
+                (
+                    "2030-01-08".into(),
+                    "2030-01-08T19:00:00Z".into(),
+                    "Ceci".into(),
+                    105
+                ),
+                (
+                    "2030-01-10".into(),
+                    "2030-01-10T19:00:00Z".into(),
+                    "Diesterweg".into(),
+                    120
+                ),
+            ]
+        );
+    }
 
     async fn promotion_fixture() -> sqlx::SqlitePool {
         let pool = init_pool("sqlite::memory:").await.unwrap();
         sqlx::raw_sql(
-            "INSERT INTO users (id, name) VALUES (1, 'Player'), (2, 'Waiter'), (3, 'Other');
+            "INSERT INTO users (id, name) VALUES (x'00000000000000000000000000000001', 'Player'), (x'00000000000000000000000000000002', 'Waiter'), (x'00000000000000000000000000000003', 'Other');
              INSERT INTO slots (id, datetime, venue, max_players, max_waitlist)
                  VALUES (1, '2099-01-01T19:00:00Z', 'Court', 1, 2);
              INSERT INTO bookings (slot_id, user_id, position, is_waitlist)
-                 VALUES (1, 1, 1, 0), (1, 2, 1, 1), (1, 3, 2, 1);
+                 VALUES (1, x'00000000000000000000000000000001', 1, 0), (1, x'00000000000000000000000000000002', 1, 1), (1, x'00000000000000000000000000000003', 2, 1);
              INSERT INTO push_devices (token_hash, user_id, endpoint, p256dh, auth, generation, created_at, updated_at)
-                 VALUES (x'01', 2, 'https://one.example', 'key', 'auth', 3, 0, 0),
-                        (x'02', 2, 'https://two.example', 'key', 'auth', 4, 0, 0),
-                        (x'03', 3, 'https://three.example', 'key', 'auth', 0, 0, 0);
+                 VALUES (x'01', x'00000000000000000000000000000002', 'https://one.example', 'key', 'auth', 3, 0, 0),
+                        (x'02', x'00000000000000000000000000000002', 'https://two.example', 'key', 'auth', 4, 0, 0),
+                        (x'03', x'00000000000000000000000000000003', 'https://three.example', 'key', 'auth', 0, 0, 0);
              UPDATE push_devices SET enabled = 0 WHERE token_hash = x'02';",
         )
         .execute(&pool)
@@ -1349,29 +1543,37 @@ mod tests {
     #[tokio::test]
     async fn accepted_roster_mutations_keep_the_timestamp_from_before_tip_off() {
         let pool = promotion_fixture().await;
-        sqlx::query("DELETE FROM bookings WHERE user_id = 1")
+        sqlx::query("DELETE FROM bookings WHERE user_id = x'00000000000000000000000000000001'")
             .execute(&pool)
             .await
             .unwrap();
         let start = Utc.with_ymd_and_hms(2099, 1, 1, 19, 0, 0).unwrap();
         let before = start - chrono::Duration::seconds(1);
         let clock = Cell::new(before);
-        let result = super::signup_with_clock(&pool, 1, 1, None, || clock.replace(start))
+        let result = super::signup_with_clock(&pool, 1, player(1), None, || clock.replace(start))
             .await
             .unwrap();
         assert_eq!(result.0, super::SignupOutcome::AddedPlayer);
         assert_eq!(clock.get(), start);
-        let booked_at: String =
-            sqlx::query_scalar("SELECT created_at FROM bookings WHERE user_id = 1")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let booked_at: String = sqlx::query_scalar(
+            "SELECT created_at FROM bookings WHERE user_id = x'00000000000000000000000000000001'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(booked_at, "2099-01-01T18:59:59.000000Z");
 
         clock.set(before);
-        let result = super::cancel_booking(&pool, 1, 1, None, Some(1), || clock.replace(start))
-            .await
-            .unwrap();
+        let result = super::cancel_booking(
+            &pool,
+            1,
+            player(1),
+            None,
+            super::Actor::Member(player(1)),
+            || clock.replace(start),
+        )
+        .await
+        .unwrap();
         assert_eq!(result, super::CancelOutcome::Cancelled);
         assert_eq!(clock.get(), start);
         let times: Vec<String> =
@@ -1383,28 +1585,83 @@ mod tests {
         crate::themes::process_started_games(&pool, start)
             .await
             .unwrap();
-        let user: i64 = sqlx::query_scalar("SELECT user_id FROM theme_progress")
+        let user: Uuid = sqlx::query_scalar("SELECT user_id FROM theme_progress")
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(user, 2);
+        assert_eq!(user, player(2));
+    }
+
+    #[tokio::test]
+    async fn admin_self_removal_on_game_day_is_not_a_member_cancellation() {
+        // The game starts at 20:00 Berlin time. The actions happen at 12:00 on the
+        // same Berlin day, far from midnight, with a fixed clock.
+        let start = Utc.with_ymd_and_hms(2099, 7, 1, 18, 0, 0).unwrap();
+        let action = Utc.with_ymd_and_hms(2099, 7, 1, 10, 0, 0).unwrap();
+        for (actor, keeps_credit) in [
+            (super::Actor::Admin(super::AdminId(player(4))), true),
+            (super::Actor::Member(player(4)), false),
+        ] {
+            let pool = init_pool("sqlite::memory:").await.unwrap();
+            sqlx::raw_sql(
+                "INSERT INTO users (id, name) VALUES (x'00000000000000000000000000000001', 'Alex'), (x'00000000000000000000000000000004', 'Admin');
+                 INSERT INTO slots (id, datetime, venue, max_players, max_waitlist)
+                     VALUES (1, '2099-07-01T18:00:00Z', 'Court', 3, 3);
+                 INSERT INTO bookings (slot_id, user_id, position, is_waitlist, created_at)
+                     VALUES (1, x'00000000000000000000000000000001', 1, 0, '2099-06-30T10:00:00Z'), (1, x'00000000000000000000000000000004', 2, 0, '2099-06-30T10:00:00Z');",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let result = super::cancel_booking(&pool, 1, player(4), None, actor, || action)
+                .await
+                .unwrap();
+            assert_eq!(result, super::CancelOutcome::Cancelled);
+            let result = super::signup_with_clock(&pool, 1, player(4), None, || action)
+                .await
+                .unwrap();
+            assert_eq!(result.0, super::SignupOutcome::AddedPlayer);
+            crate::themes::process_started_games(&pool, start + chrono::Duration::seconds(1))
+                .await
+                .unwrap();
+            let progress: Vec<(Uuid, i64)> = sqlx::query_as(
+                "SELECT user_id, qualifying_games FROM theme_progress ORDER BY user_id",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            // An admin removal uses admin.removed. Only a member's own
+            // booking.cancelled on game day costs the credit.
+            let expected: &[(Uuid, i64)] = if keeps_credit {
+                &[(player(1), 1), (player(4), 1)]
+            } else {
+                &[(player(1), 1)]
+            };
+            assert_eq!(progress, expected, "{actor:?}");
+        }
     }
 
     #[tokio::test]
     async fn member_promotion_enqueues_only_enabled_promoted_devices() {
         let pool = promotion_fixture().await;
-        super::cancel_booking_for_slot(&pool, 1, 1).await.unwrap();
-        let jobs: Vec<(i64, i64, i64, i64)> =
+        super::cancel_booking_for_slot(&pool, 1, player(1))
+            .await
+            .unwrap();
+        let jobs: Vec<(i64, i64, Uuid, i64)> =
             sqlx::query_as("SELECT device_id, generation, user_id, booking_id FROM push_jobs")
                 .fetch_all(&pool)
                 .await
                 .unwrap();
-        let booking: i64 = sqlx::query_scalar("SELECT id FROM bookings WHERE user_id = 2")
-            .fetch_one(&pool)
+        let booking: i64 = sqlx::query_scalar(
+            "SELECT id FROM bookings WHERE user_id = x'00000000000000000000000000000002'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(jobs, vec![(1, 3, player(2), booking)]);
+        super::cancel_booking_for_slot(&pool, 1, player(1))
             .await
             .unwrap();
-        assert_eq!(jobs, vec![(1, 3, 2, booking)]);
-        super::cancel_booking_for_slot(&pool, 1, 1).await.unwrap();
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM push_jobs")
             .fetch_one(&pool)
             .await
@@ -1415,24 +1672,7 @@ mod tests {
     #[tokio::test]
     async fn admin_removal_enqueues_a_promotion_job() {
         let pool = promotion_fixture().await;
-        super::cancel_booking_checked(&pool, 1, 1, None)
-            .await
-            .unwrap();
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM push_jobs")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(count, 1);
-    }
-
-    #[tokio::test]
-    async fn admin_manual_promotion_enqueues_a_job() {
-        let pool = promotion_fixture().await;
-        sqlx::query("DELETE FROM bookings WHERE user_id = 1")
-            .execute(&pool)
-            .await
-            .unwrap();
-        super::promote_waitlist_checked(&pool, 1, 2, None)
+        super::cancel_booking_checked(&pool, super::AdminId(player(3)), 1, player(1), None)
             .await
             .unwrap();
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM push_jobs")
@@ -1445,7 +1685,9 @@ mod tests {
     #[tokio::test]
     async fn waitlist_cancellation_does_not_enqueue_a_job() {
         let pool = promotion_fixture().await;
-        super::cancel_booking_for_slot(&pool, 1, 2).await.unwrap();
+        super::cancel_booking_for_slot(&pool, 1, player(2))
+            .await
+            .unwrap();
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM push_jobs")
             .fetch_one(&pool)
             .await
@@ -1471,7 +1713,9 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        super::cancel_booking_for_slot(&pool, 1, 1).await.unwrap();
+        super::cancel_booking_for_slot(&pool, 1, player(1))
+            .await
+            .unwrap();
         let jobs: Vec<(i64, i64)> =
             sqlx::query_as("SELECT device_id, expires_at FROM push_jobs ORDER BY device_id")
                 .fetch_all(&pool)
@@ -1490,13 +1734,20 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        assert!(super::cancel_booking_for_slot(&pool, 1, 1).await.is_err());
-        let bookings: Vec<(i64, i64)> =
+        assert!(
+            super::cancel_booking_for_slot(&pool, 1, player(1))
+                .await
+                .is_err()
+        );
+        let bookings: Vec<(Uuid, i64)> =
             sqlx::query_as("SELECT user_id, is_waitlist FROM bookings ORDER BY user_id")
                 .fetch_all(&pool)
                 .await
                 .unwrap();
-        assert_eq!(bookings, vec![(1, 0), (2, 1), (3, 1)]);
+        assert_eq!(
+            bookings,
+            vec![(player(1), 0), (player(2), 1), (player(3), 1)]
+        );
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM activity_log")
             .fetch_one(&pool)
             .await
@@ -1516,6 +1767,15 @@ mod tests {
     #[tokio::test]
     async fn new_database_has_no_players_or_bookings() {
         let pool = init_pool("sqlite::memory:").await.unwrap();
+        // The migration creates no members, games or bookings.
+        for table in ["users", "slots", "bookings"] {
+            let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(count, 0, "{table}");
+        }
+        // Generation adds games, but no members or bookings.
         create_upcoming_slots(&pool, Utc::now()).await.unwrap();
         for table in ["users", "bookings"] {
             let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
@@ -1575,6 +1835,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn new_file_database_uses_default_rollback_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}", dir.path().join("bookings.db").display());
+        let pool = init_pool(&url).await.unwrap();
+        let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(mode, "delete");
+    }
+
+    #[tokio::test]
+    async fn memory_database_keeps_memory_journal() {
+        let pool = init_pool("sqlite::memory:").await.unwrap();
+        let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(mode, "memory");
+    }
+
+    #[tokio::test]
     async fn file_preview_refills_after_restart() {
         let dir = tempfile::tempdir().unwrap();
         let url = format!("sqlite://{}", dir.path().join("preview.db").display());
@@ -1608,7 +1890,7 @@ mod tests {
     async fn preview_preserves_existing_players_and_bookings() {
         let pool = init_pool("sqlite::memory:").await.unwrap();
         create_upcoming_slots(&pool, Utc::now()).await.unwrap();
-        sqlx::query("INSERT INTO users (name) VALUES ('Existing player')")
+        sqlx::query("INSERT INTO users (id,name) VALUES (x'00000000000000000000000000000001', 'Existing player')")
             .execute(&pool)
             .await
             .unwrap();
@@ -1621,10 +1903,6 @@ mod tests {
         .unwrap();
         sqlx::query("INSERT INTO bookings (slot_id, user_id, position, is_waitlist) VALUES (?, (SELECT id FROM users WHERE name = 'Existing player'), 1, 0)")
             .bind(slot_id)
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO preview_seed (id) VALUES (1)")
             .execute(&pool)
             .await
             .unwrap();
@@ -1654,9 +1932,8 @@ mod tests {
             .await
             .expect("in-memory db should initialize");
 
-        sqlx::query("INSERT INTO users (name, is_admin) VALUES (?, ?)")
+        sqlx::query("INSERT INTO users (id, name) VALUES (x'00000000000000000000000000000001', ?)")
             .bind("Zed")
-            .bind(0_i64)
             .execute(&pool)
             .await
             .expect("user insert should succeed");
@@ -1672,7 +1949,7 @@ mod tests {
         .await
         .expect("slot insert should succeed");
 
-        let user_id: i64 = sqlx::query("SELECT id FROM users WHERE name = ?")
+        let user_id: Uuid = sqlx::query("SELECT id FROM users WHERE name = ?")
             .bind("Zed")
             .fetch_one(&pool)
             .await
@@ -1749,7 +2026,7 @@ mod tests {
                 .with_timezone(&Utc);
             create_upcoming_slots(&pool, now).await.unwrap();
             let dates: Vec<String> =
-                sqlx::query_scalar("SELECT datetime FROM slots WHERE venue = 'Luisenschule'")
+                sqlx::query_scalar("SELECT datetime FROM slots WHERE venue = 'Ceci 2'")
                     .fetch_all(&pool)
                     .await
                     .unwrap();
@@ -1761,22 +2038,28 @@ mod tests {
     #[tokio::test]
     async fn renewal_extends_window_and_preserves_legacy_booked_slots() {
         let pool = init_pool("sqlite::memory:").await.unwrap();
-        sqlx::query("INSERT INTO users (id, name) VALUES (1, 'Alex')")
-            .execute(&pool)
-            .await
-            .unwrap();
         sqlx::query(
-            "INSERT INTO slots (datetime, venue) VALUES ('2030-03-25T20:00:00Z', 'Luisenschule')",
+            "INSERT INTO users (id, name) VALUES (x'00000000000000000000000000000001', 'Alex')",
         )
         .execute(&pool)
         .await
         .unwrap();
-        sqlx::query("INSERT INTO bookings (slot_id, user_id, position) SELECT id, 1, 1 FROM slots WHERE datetime = '2030-03-25T20:00:00Z'")
+        sqlx::query(
+            "INSERT INTO slots (datetime, venue) VALUES ('2030-03-25T20:00:00Z', 'Ceci 2')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO bookings (slot_id, user_id, position) SELECT id, x'00000000000000000000000000000001', 1 FROM slots WHERE datetime = '2030-03-25T20:00:00Z'")
             .execute(&pool).await.unwrap();
         let now = Utc.with_ymd_and_hms(2030, 3, 25, 12, 0, 0).unwrap();
         create_upcoming_slots(&pool, now).await.unwrap();
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM slots WHERE venue = 'Luisenschule' AND date(datetime) = '2030-03-25'")
-            .fetch_one(&pool).await.unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM slots WHERE venue = 'Ceci 2' AND date(datetime) = '2030-03-25'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(count, 1);
         let bookings: i64 = sqlx::query_scalar("SELECT count(*) FROM bookings b JOIN slots s ON b.slot_id = s.id WHERE s.datetime = '2030-03-25T20:00:00Z'")
             .fetch_one(&pool).await.unwrap();
@@ -1794,11 +2077,7 @@ mod tests {
             0
         );
         let slots = super::list_slots_at(&pool, now).await.unwrap();
-        assert!(
-            slots
-                .iter()
-                .all(|slot| chrono::DateTime::parse_from_rfc3339(&slot.datetime).unwrap() > now)
-        );
+        assert!(slots.iter().all(|slot| slot.starts_at.unwrap() > now));
     }
 
     #[tokio::test]

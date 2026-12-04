@@ -150,7 +150,7 @@ async fn stale_admin_edits_cannot_clear_or_reorder_the_final_roster() {
             .client
             .post(format!("{}/admin/slots/1/edit", server.address))
             .header(header::COOKIE, &cookie)
-            .header("x-hoopline-user", "1")
+            .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
             .form(&[
                 ("date", "2099-01-06"),
                 ("time", "20:00"),
@@ -161,9 +161,12 @@ async fn stale_admin_edits_cannot_clear_or_reorder_the_final_roster() {
             ]);
         let remove = server
             .client
-            .post(format!("{}/admin/slots/1/remove/3", server.address))
+            .post(format!(
+                "{}/admin/slots/1/remove/00000000-0000-0000-0000-000000000003",
+                server.address
+            ))
             .header(header::COOKIE, &cookie)
-            .header("x-hoopline-user", "1")
+            .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
             .form(&[("revision", "0")]);
         assert_eq!(
             race(edit, remove).await,

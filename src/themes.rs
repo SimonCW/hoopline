@@ -3,6 +3,7 @@
 use chrono::{DateTime, SecondsFormat, Utc};
 use chrono_tz::Europe::Berlin;
 use sqlx::{Sqlite, SqlitePool, Transaction};
+use uuid::Uuid;
 
 struct Theme {
     id: &'static str,
@@ -55,7 +56,7 @@ pub(crate) struct Award {
     pub(crate) activity_id: i64,
 }
 
-pub(crate) async fn awards(pool: &SqlitePool, user_id: i64) -> Result<Vec<Award>, sqlx::Error> {
+pub(crate) async fn awards(pool: &SqlitePool, user_id: Uuid) -> Result<Vec<Award>, sqlx::Error> {
     let unlocked: Vec<(String, i64)> =
         sqlx::query_as("SELECT theme, activity_id FROM theme_unlocks WHERE user_id = ?")
             .bind(user_id)
@@ -148,7 +149,7 @@ async fn process_batch(
             .with_timezone(&Berlin)
             .date_naive()
             .to_string();
-        let progress: Vec<(i64, i64)> = sqlx::query_as(
+        let progress: Vec<(Uuid, i64)> = sqlx::query_as(
             "INSERT INTO theme_progress (user_id, qualifying_games)
              SELECT b.user_id, 1 FROM bookings b
              WHERE b.slot_id = ? AND b.is_waitlist = 0
@@ -198,7 +199,7 @@ async fn process_batch(
 async fn record_award(
     tx: &mut Transaction<'_, Sqlite>,
     theme: &Theme,
-    user_id: i64,
+    user_id: Uuid,
     slot_id: i64,
     [occurred_at, occurred_date, slot_date]: [&str; 3],
 ) -> Result<(), sqlx::Error> {

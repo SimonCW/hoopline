@@ -11,8 +11,8 @@ async function enterAdmin(page) {
   await expect(page.getByRole('button', { name: 'Leave Admin' })).toBeVisible();
 }
 
-test('admin mode adds and reorders waitlisted members', async ({ page, context, baseURL }) => {
-  const names = [`Admin test ${randomUUID()}`, `Admin test ${randomUUID()}`];
+async function createMembers(page, count) {
+  const names = Array.from({ length: count }, () => `Admin test ${randomUUID()}`);
   for (const name of names) {
     await page.goto('/');
     await page.locator('#new-member > summary').click();
@@ -20,20 +20,44 @@ test('admin mode adds and reorders waitlisted members', async ({ page, context, 
     await page.getByRole('button', { name: 'Create and continue' }).click();
     await page.getByRole('button', { name: 'Log out' }).click();
   }
-  await context.addCookies([{ name: 'user_id', value: '1', url: baseURL }]);
+  return names;
+}
+
+const addedTo = {
+  players: 'Member added to the player list.',
+  waitlist: 'Member added to the waitlist.',
+};
+
+// Type part of the unique ID, select the suggestion, and submit the hidden member ID.
+// `list` is where the app must place the member.
+async function addThroughSearch(card, name, list) {
+  if (!(await card.locator('.admin-add').evaluate(details => details.open))) {
+    await card.locator('.admin-add > summary').click();
+  }
+  const search = card.getByRole('combobox', { name: 'Member' });
+  await search.fill(name.slice(11, 19));
+  await card.getByRole('option', { name }).click();
+  await expect(search).toHaveValue(name);
+  const form = await card.locator('.admin-add-form').elementHandle();
+  await card.getByRole('button', { name: 'Add member' }).click();
+  // Wait for the new card. The old card can show feedback from an earlier add.
+  await expect.poll(() => form.evaluate(node => node.isConnected)).toBe(false);
+  await expect(card.locator('[data-feedback]')).toHaveText(addedTo[list]);
+}
+
+test('admin mode adds and reorders waitlisted members', async ({ page, context, baseURL, app }) => {
+  // The first game has one place. Later adds go to the waitlist.
+  await app.seed('UPDATE slots SET max_players = 1 WHERE id = 1');
+  const [player, ...names] = await createMembers(page, 3);
+  await context.addCookies([{ name: 'user_id', value: '00000000-0000-0000-0000-000000000001', url: baseURL }]);
   await enterAdmin(page);
   await expect(page.getByText('Admin mode', { exact: true }).last()).toBeVisible();
   const card = page.getByTestId('slot-card').first();
-  await card.locator('.admin-add > summary').click();
-  await card.locator('select[name="user_id"]').selectOption({ label: names[0] });
-  await card.locator('select[name="list"]').selectOption('waitlist');
-  await card.getByRole('button', { name: 'Add member' }).click();
-  await expect(card.locator('[data-feedback]')).toHaveText('Member added.');
-  await card.locator('.admin-add > summary').click();
-  await card.locator('select[name="user_id"]').selectOption({ label: names[1] });
-  await card.locator('select[name="list"]').selectOption('waitlist');
-  await card.getByRole('button', { name: 'Add member' }).click();
-  await expect(card.locator('[data-feedback]')).toHaveText('Member added.');
+  await expect(card.locator('select[name="list"]')).toHaveCount(0);
+
+  await addThroughSearch(card, player, 'players');
+  await addThroughSearch(card, names[0], 'waitlist');
+  await addThroughSearch(card, names[1], 'waitlist');
   await card.locator('.roster > summary').click();
   const rows = card.getByTestId('waitlist-row');
   await expect(rows.locator('.member-name')).toHaveText(names);
@@ -50,19 +74,71 @@ test('admin mode adds and reorders waitlisted members', async ({ page, context, 
   expect(results.violations).toEqual([]);
 });
 
+test('admin adds a member through the name search', async ({ page, context, baseURL }) => {
+  const names = await createMembers(page, 2);
+  await context.addCookies([{ name: 'user_id', value: '00000000-0000-0000-0000-000000000001', url: baseURL }]);
+  await enterAdmin(page);
+  const cards = page.getByTestId('slot-card');
+  // One combobox per card, each with its own IDs.
+  const ids = await page.locator('.admin-add [role="combobox"]').evaluateAll(inputs => inputs.map(input => [
+    input.id, input.getAttribute('aria-controls'), input.getAttribute('aria-describedby'),
+  ]));
+  expect(ids.length).toBe(await cards.count());
+  expect(ids.length).toBeGreaterThan(1);
+  expect(new Set(ids.flat()).size).toBe(ids.length * 3);
+  await expect(page.locator('select[data-search-fallback]').first()).toBeHidden();
+
+  const card = cards.first();
+  await card.locator('.admin-add > summary').click();
+  const search = card.getByRole('combobox', { name: 'Member' });
+  // Typed text without a selected suggestion is not submitted.
+  await search.fill(names[0]);
+  await expect(card.getByRole('option', { name: names[0] })).toBeVisible();
+  await card.getByRole('button', { name: 'Add member' }).click();
+  expect(await search.evaluate(input => input.validity.valid)).toBe(false);
+  await expect(card.locator('[data-feedback]')).toHaveCount(0);
+  await card.getByRole('option', { name: names[0] }).click();
+  await expect(card.getByRole('status').filter({ hasText: `${names[0]} selected` })).toBeVisible();
+  const memberId = await card.locator('input[type="hidden"][name="user_id"]').inputValue();
+  expect(memberId).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+  await card.getByRole('button', { name: 'Add member' }).click();
+  await expect(card.locator('[data-feedback]')).toHaveText('Member added to the player list.');
+
+  // The swapped card gets a new combobox. Added members are no longer suggested.
+  await card.locator('.admin-add > summary').click();
+  await card.getByRole('combobox', { name: 'Member' }).fill(names[0]);
+  await expect(card.getByRole('option', { name: names[0] })).toHaveCount(0);
+  await addThroughSearch(card, names[1], 'players');
+
+  // Check the saved roster after a fresh page load.
+  await page.reload();
+  const saved = page.getByTestId('slot-card').first();
+  await saved.locator('.roster > summary').click();
+  await expect(saved.getByTestId('player-row').locator('.member-name')).toContainText(names);
+  const results = await new AxeBuilder({ page }).analyze();
+  expect(results.violations).toEqual([]);
+});
+
 test('admin can edit a game and the recurring release setting', async ({ page, context, baseURL }) => {
-  await context.addCookies([{ name: 'user_id', value: '1', url: baseURL }]);
+  await context.addCookies([{ name: 'user_id', value: '00000000-0000-0000-0000-000000000001', url: baseURL }]);
   await enterAdmin(page);
   await page.getByRole('link', { name: 'Edit this game' }).first().click();
   const venue = page.getByLabel('Location');
   const original = await venue.inputValue();
   await venue.fill(`${original} test`);
   await page.getByLabel('Maps link (optional)').fill('https://example.com/game-map');
+  const start = await page.getByLabel('Time', { exact: true }).inputValue();
+  await expect(page.getByLabel('Length in minutes')).toHaveValue('120');
+  await page.getByLabel('Length in minutes').fill('105');
+  const [hours, minutes] = start.split(':').map(Number);
+  const endMinutes = (hours * 60 + minutes + 105) % (24 * 60);
+  const end = `${String(Math.floor(endMinutes / 60)).padStart(2, '0')}:${String(endMinutes % 60).padStart(2, '0')}`;
   const keep = page.getByLabel('Keep all bookings');
   if (await keep.count()) await keep.check();
   await page.getByRole('button', { name: 'Save game' }).click();
-  await expect(page).toHaveURL(/\/slots\?mode=admin/);
+  await expect(page).toHaveURL(/\/slots$/);
   await expect(page.getByText('Changed game').first()).toBeVisible();
+  await expect(page.getByRole('heading', { level: 3, name: `${start}–${end}` })).toHaveCount(1);
   const map = page.getByRole('link', { name: `${original} test (opens map in a new tab)` });
   await expect(map).toHaveAttribute('href', 'https://example.com/game-map');
   await expect(map).toHaveAttribute('target', '_blank');
@@ -89,9 +165,31 @@ test('admin can edit a game and the recurring release setting', async ({ page, c
   expect(accessibility.violations).toEqual([]);
 });
 
+test('admin generates open games from the schedule page', async ({ page, context, baseURL }) => {
+  await context.addCookies([{ name: 'user_id', value: '00000000-0000-0000-0000-000000000001', url: baseURL }]);
+  await enterAdmin(page);
+  await expect(page.getByRole('button', { name: 'Generate open games' })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Edit recurring schedule' }).click();
+  await expect(page.getByRole('heading', { name: 'Recurring schedule' })).toBeVisible();
+  await Promise.all([
+    page.waitForURL(/\/admin\/schedule\?created=\d+#generation-result$/),
+    page.getByRole('button', { name: 'Generate open games' }).click(),
+  ]);
+  await expect(page.getByRole('status').filter({ hasText: /^Created \d+ games?\./ })).toBeVisible();
+  // The post answered with a redirect, so a reload does not post again.
+  const posts = [];
+  page.on('request', request => { if (request.method() === 'POST') posts.push(request.url()); });
+  await page.reload();
+  await expect(page.getByRole('status').filter({ hasText: /^Created \d+ games?\./ })).toBeVisible();
+  expect(posts).toEqual([]);
+  await expect(page.getByRole('heading', { name: 'Recurring schedule' })).toBeVisible();
+  const results = await new AxeBuilder({ page }).analyze();
+  expect(results.violations).toEqual([]);
+});
+
 test('password controls admin access and leave keeps the member', async ({ page, context, baseURL }) => {
-  await context.addCookies([{ name: 'user_id', value: '2', url: baseURL }]);
-  await page.goto('/slots?mode=admin');
+  await context.addCookies([{ name: 'user_id', value: '00000000-0000-0000-0000-000000000002', url: baseURL }]);
+  await page.goto('/slots');
   await expect(page.getByText('Admin mode', { exact: true })).toHaveCount(0);
   await page.getByRole('link', { name: 'Admin UI' }).click();
   await page.getByLabel('Password').fill('wrong');
@@ -111,10 +209,31 @@ test('password controls admin access and leave keeps the member', async ({ page,
   await expect(page.getByText('admin access required')).toBeVisible();
 });
 
+test('members find Admin UI in the footer and admins see Leave Admin at the top', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await context.addCookies([{ name: 'user_id', value: '00000000-0000-0000-0000-000000000001', url: baseURL }]);
+  await page.goto('/slots');
+  const adminLink = page.getByRole('link', { name: 'Admin UI' });
+  await expect(adminLink).toHaveCount(1);
+  await expect(page.locator('footer').getByRole('link', { name: 'Admin UI' })).toHaveCount(1);
+  await expect(page.locator('#slots-content').getByRole('link', { name: 'Admin UI' })).toHaveCount(0);
+  const firstCard = await page.getByTestId('slot-card').first().boundingBox();
+  expect(firstCard.y).toBeLessThan(150);
+  await enterAdmin(page);
+  await expect(page.getByRole('link', { name: 'Admin UI' })).toHaveCount(0);
+  const bar = page.locator('.admin-bar');
+  await expect(bar).toContainText('Admin mode');
+  const leave = bar.getByRole('button', { name: 'Leave Admin' });
+  await expect(leave).toBeInViewport();
+  const box = await leave.boundingBox();
+  expect(box.y + box.height).toBeLessThanOrEqual(844);
+  expect(box.height).toBeGreaterThanOrEqual(44);
+});
+
 test('a stale password form cannot change the newly selected member', async ({ page, context, baseURL }) => {
-  await context.addCookies([{ name: 'user_id', value: '1', url: baseURL }]);
+  await context.addCookies([{ name: 'user_id', value: '00000000-0000-0000-0000-000000000001', url: baseURL }]);
   await page.goto('/admin/login');
-  await context.addCookies([{ name: 'user_id', value: '2', url: baseURL }]);
+  await context.addCookies([{ name: 'user_id', value: '00000000-0000-0000-0000-000000000002', url: baseURL }]);
   await page.getByLabel('Password').fill('admin');
   await page.getByRole('button', { name: 'Enter admin UI' }).click();
   await expect(page.getByText('Your selected name changed. Refresh slots before booking.')).toBeVisible();
@@ -134,10 +253,13 @@ test('failed attempts for one member do not lock another out', async ({ page, co
   }
   const id = (await context.cookies()).find(cookie => cookie.name === 'user_id').value;
   // Preserve the member lockout while resetting the per-IP process window.
-  await app.seed('INSERT INTO admin_login_failures VALUES (?, ?)', [Number(id), Date.parse('2030-01-07T12:00:00Z') / 1000]);
+  await app.seed(
+    'INSERT INTO admin_login_failures (user_id, attempted_at) SELECT id, ? FROM users WHERE lower(hex(id)) = ?',
+    [Date.parse('2030-01-07T12:00:00Z') / 1000, id.replaceAll('-', '')],
+  );
   await page.getByLabel('Password').fill('admin');
   await page.getByRole('button', { name: 'Enter admin UI' }).click();
   await expect(page.getByText(/Too many attempts for this member/)).toBeVisible();
-  await context.addCookies([{ name: 'user_id', value: '2', url: baseURL }]);
+  await context.addCookies([{ name: 'user_id', value: '00000000-0000-0000-0000-000000000002', url: baseURL }]);
   await enterAdmin(page);
 });

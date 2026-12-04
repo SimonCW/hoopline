@@ -1,0 +1,11 @@
+{% extends "member_layout.html" %}
+{% block content %}
+<section class="card cancel-confirm" aria-labelledby="cancel-title">
+    <h1 id="cancel-title">{{ lang.locale.cancel_question(slot) }}</h1>
+    <p>{{ lang.text.cancel_requeue_help }}</p>
+    <form class="cancel-actions" action="/slots/{{ slot.id }}/cancel?as={{ user_id }}" method="post">
+        <button type="submit" class="btn btn-primary">{{ lang.text.cancel_booking }}</button>
+        <a class="btn btn-secondary" href="/slots#slot-{{ slot.id }}">{{ lang.text.keep_booking }}</a>
+    </form>
+</section>
+{% endblock %}

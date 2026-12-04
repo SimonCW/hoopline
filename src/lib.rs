@@ -1,5 +1,7 @@
 mod activity;
 mod admin_schedule;
+mod assets;
+mod backup;
 mod brand;
 mod clock;
 pub mod db;
@@ -7,16 +9,18 @@ pub mod error;
 mod i18n;
 mod identity;
 pub mod models;
+mod origin;
 mod push;
 mod rate_limit;
 pub mod scheduling;
 mod themes;
 
 use crate::{
+    activity::BookingsChoice,
     db::{
-        CancelOutcome, MoveDirection, PromoteOutcome, RosterList, SignupOutcome, admin_add_member,
-        admin_move_waiter, cancel_booking_checked, cancel_booking_for_slot, create_upcoming_slots,
-        find_slot, list_slots, list_users, promote_waitlist_checked,
+        CancelOutcome, MoveDirection, SignupOutcome, admin_add_member, admin_move_waiter,
+        cancel_booking_checked, cancel_booking_for_slot, create_upcoming_slots, find_slot,
+        list_slots, list_users,
     },
     i18n::Language,
     identity::{AdminIdentity, BookingIdentity, cookie_value, current_user_from_headers},
@@ -26,8 +30,8 @@ use askama::Template;
 use axum::{
     Extension, Form, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, Query, State},
-    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
+    extract::{DefaultBodyLimit, Path, State},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
 };
@@ -37,9 +41,10 @@ use chrono_tz::Europe::Berlin;
 use error::{AppError, Problem};
 use serde::Deserialize;
 use sqlx::SqlitePool;
-use std::{path::Path as FsPath, time::Duration};
+use std::{path::Path as FsPath, sync::OnceLock, time::Duration};
 use subtle::ConstantTimeEq;
 use tower_http::trace::TraceLayer;
+use uuid::Uuid;
 
 #[derive(Template)]
 #[template(path = "slots.html")]
@@ -48,11 +53,10 @@ struct SlotsTemplate {
     theme_awards: Vec<themes::Award>,
     user_selector_html: String,
     identity_refresh_html: String,
-    current_user_id: Option<i64>,
+    current_user_id: Option<Uuid>,
     current_user_is_admin: bool,
     admin_mode: bool,
     push_state: &'static str,
-    generation_feedback: String,
     users: Vec<UserIdentity>,
     weeks: Vec<SlotWeek>,
 }
@@ -69,11 +73,10 @@ struct WelcomeTemplate {
 struct SlotsContentTemplate {
     lang: Language,
     identity_refresh_html: String,
-    current_user_id: Option<i64>,
+    current_user_id: Option<Uuid>,
     current_user_is_admin: bool,
     admin_mode: bool,
     push_state: &'static str,
-    generation_feedback: String,
     users: Vec<UserIdentity>,
     weeks: Vec<SlotWeek>,
 }
@@ -83,7 +86,7 @@ struct SlotsContentTemplate {
 struct SlotCardTemplate {
     lang: Language,
     slot: Slot,
-    current_user_id: Option<i64>,
+    current_user_id: Option<Uuid>,
     current_user_is_admin: bool,
     admin_mode: bool,
     users: Vec<UserIdentity>,
@@ -92,9 +95,8 @@ struct SlotCardTemplate {
 
 #[derive(Deserialize)]
 struct AdminAddForm {
-    user_id: i64,
+    user_id: Uuid,
     revision: i64,
-    list: RosterList,
 }
 
 #[derive(Deserialize)]
@@ -115,7 +117,7 @@ struct GameEditTemplate {
     title: &'static str,
     theme_awards: Vec<themes::Award>,
     slot: Slot,
-    user_id: i64,
+    user_id: Uuid,
 }
 
 #[derive(Deserialize)]
@@ -124,6 +126,8 @@ struct GameEditForm {
     time: String,
     venue: String,
     map_url: Option<String>,
+    /// Missing in pages rendered before games had a length; keeps the current length.
+    duration_minutes: Option<i64>,
     revision: i64,
     bookings: Option<String>,
 }
@@ -142,32 +146,33 @@ fn validate_map_url(value: Option<&str>) -> Result<Option<String>, AppError> {
     Ok(Some(value.into()))
 }
 
-#[derive(Default, Deserialize)]
-struct ViewQuery {
-    mode: Option<String>,
-}
-
-impl ViewQuery {
-    fn admin_mode(&self, is_admin: bool) -> bool {
-        let _ = &self.mode;
-        is_admin
-    }
-}
-
 #[derive(Template)]
 #[template(path = "user_selector.html")]
 struct UserSelectorTemplate {
     lang: Language,
     out_of_band: bool,
     users: Vec<UserIdentity>,
-    selected_user_id: Option<i64>,
+    selected_user_id: Option<Uuid>,
     current_user_label: String,
 }
 
 #[derive(Deserialize)]
 struct UserSelectionForm {
-    selected_user_id: Option<i64>,
+    /// Sent by the name search after the member selects a suggestion.
+    selected_user_id: Option<Uuid>,
+    /// The typed name. Only the form without JavaScript sends it.
+    member_name: Option<String>,
     new_user_name: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "cancel_confirm.html")]
+struct CancelConfirmTemplate {
+    lang: Language,
+    title: &'static str,
+    theme_awards: Vec<themes::Award>,
+    slot: Slot,
+    user_id: Uuid,
 }
 
 #[derive(Template)]
@@ -177,14 +182,14 @@ struct AdminLoginTemplate {
     title: &'static str,
     theme_awards: Vec<themes::Award>,
     error: String,
-    user_id: i64,
+    user_id: Uuid,
     user_name: String,
 }
 
 #[derive(Deserialize)]
 struct AdminLoginForm {
     password: String,
-    user_id: i64,
+    user_id: Uuid,
 }
 
 /// Builds the application router with a migrated `SQLite` connection pool.
@@ -194,6 +199,9 @@ struct AdminLoginForm {
 /// Returns an error when configuration, pool initialization, or migrations fail.
 pub async fn app() -> Result<Router, AppError> {
     let brand = Brand::from_env()?;
+    let secure = parse_cookie_secure(std::env::var("COOKIE_SECURE").ok().as_deref())?;
+    // The first value stays. Only tests build more than one app in a process.
+    let _ = SECURE_COOKIES.set(secure);
     let database_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
         if FsPath::new("/data").is_dir() {
             "sqlite:///data/hoopline.db".to_string()
@@ -227,6 +235,7 @@ pub async fn app() -> Result<Router, AppError> {
             }
         }
     });
+    backup::spawn(pool.clone(), &database_url);
 
     Ok(app_with_push_config(pool, push_config, brand))
 }
@@ -255,7 +264,10 @@ fn app_with_push_config(pool: SqlitePool, push_config: push::Config, brand: Bran
             "/slots/{slot_id}/signup",
             post(signup_slot).layer(DefaultBodyLimit::max(8192)),
         )
-        .route("/slots/{slot_id}/cancel", post(cancel_slot))
+        .route(
+            "/slots/{slot_id}/cancel",
+            get(cancel_page).post(cancel_slot),
+        )
         .route("/admin/slots/{slot_id}/add", post(admin_add_slot_user))
         .route(
             "/admin/slots/{slot_id}/edit",
@@ -275,11 +287,7 @@ fn app_with_push_config(pool: SqlitePool, push_config: push::Config, brand: Bran
             "/admin/slots/{slot_id}/remove/{user_id}",
             post(admin_remove_slot_user),
         )
-        .route(
-            "/admin/slots/{slot_id}/promote/{user_id}",
-            post(admin_promote_waitlist_user),
-        )
-        .route("/admin/slots/generate", post(admin_generate_slots))
+        .route("/admin/slots/generate", post(admin_schedule::generate))
         .route("/users", get(users_fragment))
         .route("/users/select", post(select_user))
         .route("/users/logout", post(logout))
@@ -294,31 +302,7 @@ fn app_with_push_config(pool: SqlitePool, push_config: push::Config, brand: Bran
         .route("/push/test", post(push::send_test))
         .route("/manifest.webmanifest", get(manifest))
         .route("/sw.js", get(service_worker))
-        .route("/assets/pwa.js", get(pwa_js))
-        .merge(favicon_routes(brand))
-        .route("/assets/app.css", get(app_css))
-        .route("/assets/app.js", get(app_js))
-        .route("/assets/htmx.min.js", get(htmx_js))
-        .route("/assets/name-search.js", get(name_search_js))
-        .route("/assets/wallpaper/rockets.webp", get(rockets_wallpaper))
-        .route("/assets/wallpaper/bulls.webp", get(bulls_wallpaper))
-        .route("/assets/wallpaper/germany.webp", get(germany_wallpaper))
-        .route(
-            "/assets/wallpaper/dirk_nowitzki_2011_retro.webp",
-            get(dirk_wallpaper),
-        )
-        .route(
-            "/assets/wallpaper/larry_bird_dark_graphic_novel.webp",
-            get(bird_wallpaper),
-        )
-        .route(
-            "/assets/wallpaper/alba_berlin_2026_yellow_blue.webp",
-            get(alba_wallpaper),
-        )
-        .route(
-            "/assets/wallpaper/knicks_2026_champions.webp",
-            get(knicks_wallpaper),
-        )
+        .merge(assets::routes(brand))
         .with_state(pool)
         .layer(Extension(push_config))
         .layer(axum::middleware::from_fn_with_state(
@@ -327,45 +311,9 @@ fn app_with_push_config(pool: SqlitePool, push_config: push::Config, brand: Bran
         ))
         .layer(axum::middleware::from_fn(error::localize_response))
         .layer(Extension(brand))
-        .layer(axum::middleware::map_response(
-            |mut response: Response| async move {
-                response
-                    .headers_mut()
-                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-                response
-            },
-        ))
+        .layer(axum::middleware::from_fn(assets::set_headers))
+        .layer(axum::middleware::from_fn(error::log_errors))
         .layer(TraceLayer::new_for_http())
-}
-
-fn favicon_routes(brand: Brand) -> Router<SqlitePool> {
-    let routes = Router::new()
-        .route("/assets/icon-192.png", get(icon_192))
-        .route("/assets/icon-512.png", get(icon_512))
-        .route("/assets/apple-touch-icon.png", get(apple_touch_icon));
-    if !brand.is_slomos() {
-        return routes.route("/favicon.ico", get(|| async { StatusCode::NO_CONTENT }));
-    }
-    routes
-        .route("/favicon.ico", get(favicon_ico))
-        .route("/assets/img/slomos-logo.svg", get(slomos_logo))
-        .route("/assets/img/favicons/favicon.svg", get(favicon_svg))
-        .route(
-            "/assets/img/favicons/apple-touch-icon.png",
-            get(apple_touch_icon),
-        )
-        .route(
-            "/assets/img/favicons/manifest-icon-192.maskable.png",
-            get(icon_192),
-        )
-        .route(
-            "/assets/img/favicons/manifest-icon-512.maskable.png",
-            get(icon_512),
-        )
-        .route(
-            "/assets/img/favicons/manifest-icon-maskable.png",
-            get(maskable_icon),
-        )
 }
 
 async fn admin_edit_game_page(
@@ -376,7 +324,7 @@ async fn admin_edit_game_page(
 ) -> Result<Html<String>, AppError> {
     let user = current_user_from_headers(&pool, &headers)
         .await?
-        .filter(|user| user.is_admin)
+        .filter(|user| user.has_admin_session)
         .ok_or(AppError::Forbidden(Problem::AdminRequired))?;
     let slot = find_slot(&pool, slot_id)
         .await?
@@ -396,11 +344,10 @@ async fn admin_edit_game_page(
 async fn admin_edit_game(
     State(pool): State<SqlitePool>,
     Path(slot_id): Path<i64>,
-    current_user: AdminIdentity,
+    admin: AdminIdentity,
     headers: HeaderMap,
     Form(form): Form<GameEditForm>,
 ) -> Result<Response, AppError> {
-    let _ = current_user;
     let local =
         NaiveDateTime::parse_from_str(&format!("{} {}", form.date, form.time), "%Y-%m-%d %H:%M")
             .map_err(|_| AppError::BadRequest(Problem::BadGameTime))?;
@@ -413,34 +360,41 @@ async fn admin_edit_game(
     if venue.is_empty() || venue.chars().count() > 120 {
         return Err(AppError::BadRequest(Problem::BadVenue));
     }
-    let clear_bookings = match form.bookings.as_deref() {
+    if form
+        .duration_minutes
+        .is_some_and(|minutes| !models::DURATION_MINUTES.contains(&minutes))
+    {
+        return Err(AppError::BadRequest(Problem::BadDuration));
+    }
+    let bookings = match form.bookings.as_deref() {
         None => None,
-        Some("keep") => Some(false),
-        Some("clear") => Some(true),
+        Some("keep") => Some(BookingsChoice::Keep),
+        Some("clear") => Some(BookingsChoice::Clear),
         Some(_) => {
             return Err(AppError::BadRequest(Problem::ChooseBookingAction));
         }
     };
     db::edit_game(
         &pool,
+        admin.admin_id(),
         &db::GameEdit {
             slot_id,
             revision: form.revision,
             datetime,
             venue: venue.into(),
             map_url: validate_map_url(form.map_url.as_deref())?,
-            clear_bookings,
+            duration_minutes: form.duration_minutes,
+            bookings,
         },
     )
     .await?;
-    Ok(identity_redirect(&headers, "/slots?mode=admin"))
+    Ok(identity_redirect(&headers, "/slots"))
 }
 
 async fn index(
     State(pool): State<SqlitePool>,
     lang: Language,
     Extension(push_config): Extension<push::Config>,
-    Query(view): Query<ViewQuery>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let Some(current_user) = current_user_from_headers(&pool, &headers).await? else {
@@ -451,7 +405,7 @@ async fn index(
         return Ok(Html(welcome.render()?).into_response());
     };
     let current_user_id = Some(current_user.id);
-    let current_user_is_admin = current_user.is_admin;
+    let current_user_is_admin = current_user.has_admin_session;
     if let Err(error) = themes::process_started_games(&pool, clock::now()).await {
         eprintln!("theme progress failed; showing saved awards: {error}");
     }
@@ -463,12 +417,11 @@ async fn index(
         identity_refresh_html: String::new(),
         current_user_id,
         current_user_is_admin,
-        admin_mode: view.admin_mode(current_user_is_admin),
+        admin_mode: current_user_is_admin,
         push_state: push::device_state(&pool, &push_config, &headers, current_user_id)
             .await
             .unwrap_or("unavailable"),
-        generation_feedback: String::new(),
-        users: if view.admin_mode(current_user_is_admin) {
+        users: if current_user_is_admin {
             list_users(&pool).await?
         } else {
             Vec::new()
@@ -486,7 +439,6 @@ async fn slots_fragment(
     State(pool): State<SqlitePool>,
     lang: Language,
     Extension(push_config): Extension<push::Config>,
-    Query(view): Query<ViewQuery>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let current_user = current_user_from_headers(&pool, &headers).await?;
@@ -499,7 +451,9 @@ async fn slots_fragment(
     {
         return Ok(identity_redirect(&headers, "/slots"));
     }
-    let current_user_is_admin = current_user.as_ref().is_some_and(|user| user.is_admin);
+    let current_user_is_admin = current_user
+        .as_ref()
+        .is_some_and(|user| user.has_admin_session);
     let template = SlotsContentTemplate {
         identity_refresh_html: render_user_selector(
             &pool,
@@ -511,12 +465,11 @@ async fn slots_fragment(
         lang,
         current_user_id,
         current_user_is_admin,
-        admin_mode: view.admin_mode(current_user_is_admin),
+        admin_mode: current_user_is_admin,
         push_state: push::device_state(&pool, &push_config, &headers, current_user_id)
             .await
             .unwrap_or("unavailable"),
-        generation_feedback: String::new(),
-        users: if view.admin_mode(current_user_is_admin) {
+        users: if current_user_is_admin {
             list_users(&pool).await?
         } else {
             Vec::new()
@@ -530,11 +483,10 @@ async fn signup_slot(
     State(pool): State<SqlitePool>,
     Extension(push_config): Extension<push::Config>,
     Path(slot_id): Path<i64>,
-    Query(view): Query<ViewQuery>,
     current_user: BookingIdentity,
     (lang, headers): (Language, HeaderMap),
     body: Bytes,
-) -> Result<Html<String>, AppError> {
+) -> Result<Response, AppError> {
     let mut subscription = None;
     let mut setup_failed = false;
     for (key, value) in url::form_urlencoded::parse(&body) {
@@ -581,6 +533,9 @@ async fn signup_slot(
         }
     }
 
+    if current_user.is_plain_form() {
+        return Ok(card_redirect(slot_id));
+    }
     let slot = find_slot(&pool, slot_id)
         .await?
         .ok_or(AppError::BadRequest(Problem::SlotMissing))?;
@@ -601,24 +556,23 @@ async fn signup_slot(
         lang,
         slot,
         current_user_id: Some(current_user.id()),
-        current_user_is_admin: current_user.is_admin(),
-        admin_mode: view.admin_mode(current_user.is_admin()),
-        users: if view.admin_mode(current_user.is_admin()) {
+        current_user_is_admin: current_user.has_admin_session(),
+        admin_mode: current_user.has_admin_session(),
+        users: if current_user.has_admin_session() {
             list_users(&pool).await?
         } else {
             Vec::new()
         },
     };
-    Ok(Html(template.render()?))
+    Ok(Html(template.render()?).into_response())
 }
 
 async fn cancel_slot(
     State(pool): State<SqlitePool>,
     lang: Language,
     Path(slot_id): Path<i64>,
-    Query(view): Query<ViewQuery>,
     current_user: BookingIdentity,
-) -> Result<Html<String>, AppError> {
+) -> Result<Response, AppError> {
     match cancel_booking_for_slot(&pool, slot_id, current_user.id()).await? {
         CancelOutcome::Cancelled => {}
         CancelOutcome::NotSignedUp => {
@@ -633,6 +587,9 @@ async fn cancel_slot(
         }
     }
 
+    if current_user.is_plain_form() {
+        return Ok(card_redirect(slot_id));
+    }
     let slot = find_slot(&pool, slot_id)
         .await?
         .ok_or(AppError::BadRequest(Problem::SlotMissing))?;
@@ -641,25 +598,33 @@ async fn cancel_slot(
         lang,
         slot,
         current_user_id: Some(current_user.id()),
-        current_user_is_admin: current_user.is_admin(),
-        admin_mode: view.admin_mode(current_user.is_admin()),
-        users: if view.admin_mode(current_user.is_admin()) {
+        current_user_is_admin: current_user.has_admin_session(),
+        admin_mode: current_user.has_admin_session(),
+        users: if current_user.has_admin_session() {
             list_users(&pool).await?
         } else {
             Vec::new()
         },
     };
-    Ok(Html(template.render()?))
+    Ok(Html(template.render()?).into_response())
 }
 
 async fn admin_remove_slot_user(
     State(pool): State<SqlitePool>,
     lang: Language,
-    Path((slot_id, user_id)): Path<(i64, i64)>,
+    Path((slot_id, user_id)): Path<(i64, Uuid)>,
     current_user: AdminIdentity,
     Form(form): Form<RevisionForm>,
-) -> Result<Html<String>, AppError> {
-    match cancel_booking_checked(&pool, slot_id, user_id, Some(form.revision)).await? {
+) -> Result<Response, AppError> {
+    match cancel_booking_checked(
+        &pool,
+        current_user.admin_id(),
+        slot_id,
+        user_id,
+        Some(form.revision),
+    )
+    .await?
+    {
         CancelOutcome::Cancelled => {}
         CancelOutcome::NotSignedUp => {
             return Err(AppError::BadRequest(Problem::MemberNotSignedUp));
@@ -673,6 +638,9 @@ async fn admin_remove_slot_user(
         }
     }
 
+    if current_user.is_plain_form() {
+        return Ok(card_redirect(slot_id));
+    }
     let slot = find_slot(&pool, slot_id)
         .await?
         .ok_or(AppError::BadRequest(Problem::SlotMissing))?;
@@ -685,71 +653,7 @@ async fn admin_remove_slot_user(
         admin_mode: true,
         users: list_users(&pool).await?,
     };
-    Ok(Html(template.render()?))
-}
-
-async fn admin_promote_waitlist_user(
-    State(pool): State<SqlitePool>,
-    lang: Language,
-    Path((slot_id, user_id)): Path<(i64, i64)>,
-    current_user: AdminIdentity,
-    Form(form): Form<RevisionForm>,
-) -> Result<Html<String>, AppError> {
-    match promote_waitlist_checked(&pool, slot_id, user_id, Some(form.revision)).await? {
-        PromoteOutcome::Promoted => {}
-        PromoteOutcome::NotWaitlisted => {
-            return Err(AppError::BadRequest(Problem::TargetNotWaiting));
-        }
-        PromoteOutcome::PlayerListFull => {
-            return Err(AppError::BadRequest(Problem::PlayersFull));
-        }
-        PromoteOutcome::SlotNotFound => {
-            return Err(AppError::BadRequest(Problem::SlotMissing));
-        }
-        PromoteOutcome::Stale => return Err(AppError::StaleSlot),
-    }
-
-    let slot = find_slot(&pool, slot_id)
-        .await?
-        .ok_or(AppError::BadRequest(Problem::SlotMissing))?;
-    let template = SlotCardTemplate {
-        feedback: lang.text.waitlist_promoted.into(),
-        lang,
-        slot,
-        current_user_id: Some(current_user.id()),
-        current_user_is_admin: true,
-        admin_mode: true,
-        users: list_users(&pool).await?,
-    };
-    Ok(Html(template.render()?))
-}
-
-async fn admin_generate_slots(
-    State(pool): State<SqlitePool>,
-    lang: Language,
-    current_user: AdminIdentity,
-) -> Result<Html<String>, AppError> {
-    let report = db::create_upcoming_slots_report(&pool, clock::now()).await?;
-    let template = SlotsContentTemplate {
-        identity_refresh_html: String::new(),
-        current_user_id: Some(current_user.id()),
-        current_user_is_admin: true,
-        admin_mode: true,
-        generation_feedback: std::iter::once(lang.locale.games_created(report.created))
-            .chain(
-                report
-                    .warnings
-                    .iter()
-                    .map(|warning| warning.message(lang.locale)),
-            )
-            .collect::<Vec<_>>()
-            .join(" "),
-        lang,
-        push_state: "unavailable",
-        users: list_users(&pool).await?,
-        weeks: group_slots(list_slots(&pool).await?),
-    };
-    Ok(Html(template.render()?))
+    Ok(Html(template.render()?).into_response())
 }
 
 async fn admin_add_slot_user(
@@ -758,20 +662,44 @@ async fn admin_add_slot_user(
     Path(slot_id): Path<i64>,
     current_user: AdminIdentity,
     Form(form): Form<AdminAddForm>,
-) -> Result<Html<String>, AppError> {
-    admin_add_member(&pool, slot_id, form.user_id, form.revision, form.list).await?;
-    let feedback = lang.text.member_added;
+) -> Result<Response, AppError> {
+    let list = admin_add_member(
+        &pool,
+        current_user.admin_id(),
+        slot_id,
+        form.user_id,
+        form.revision,
+    )
+    .await?;
+    if current_user.is_plain_form() {
+        return Ok(card_redirect(slot_id));
+    }
+    let feedback = match list {
+        activity::BookingList::Players => lang.text.member_added_to_players,
+        activity::BookingList::Waitlist => lang.text.member_added_to_waitlist,
+    };
     render_admin_card(&pool, slot_id, current_user.id(), lang, feedback).await
 }
 
 async fn admin_move_slot_user(
     State(pool): State<SqlitePool>,
     lang: Language,
-    Path((slot_id, user_id)): Path<(i64, i64)>,
+    Path((slot_id, user_id)): Path<(i64, Uuid)>,
     current_user: AdminIdentity,
     Form(form): Form<AdminMoveForm>,
-) -> Result<Html<String>, AppError> {
-    admin_move_waiter(&pool, slot_id, user_id, form.revision, form.direction).await?;
+) -> Result<Response, AppError> {
+    admin_move_waiter(
+        &pool,
+        current_user.admin_id(),
+        slot_id,
+        user_id,
+        form.revision,
+        form.direction,
+    )
+    .await?;
+    if current_user.is_plain_form() {
+        return Ok(card_redirect(slot_id));
+    }
     let feedback = lang.text.waitlist_updated;
     render_admin_card(&pool, slot_id, current_user.id(), lang, feedback).await
 }
@@ -779,10 +707,10 @@ async fn admin_move_slot_user(
 async fn render_admin_card(
     pool: &SqlitePool,
     slot_id: i64,
-    user_id: i64,
+    user_id: Uuid,
     lang: Language,
     feedback: &str,
-) -> Result<Html<String>, AppError> {
+) -> Result<Response, AppError> {
     let slot = find_slot(pool, slot_id)
         .await?
         .ok_or(AppError::BadRequest(Problem::GameMissing))?;
@@ -797,7 +725,8 @@ async fn render_admin_card(
             feedback: feedback.into(),
         }
         .render()?,
-    ))
+    )
+    .into_response())
 }
 
 async fn users_fragment(
@@ -827,7 +756,7 @@ async fn render_user_selector(
         },
         selected_user_id: user.map(|user| user.id),
         current_user_label: user.map_or_else(String::new, |user| {
-            if user.is_admin {
+            if user.has_admin_session {
                 format!("{} | Admin", user.name)
             } else {
                 user.name.clone()
@@ -840,19 +769,33 @@ async fn render_user_selector(
 async fn select_user(
     State(pool): State<SqlitePool>,
     Extension(push_config): Extension<push::Config>,
+    uri: Uri,
     headers: HeaderMap,
     Form(form): Form<UserSelectionForm>,
 ) -> Result<Response, AppError> {
+    origin::check_form_post(&headers, &uri, push_config.origin.as_deref())?;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let member_name = form
+        .member_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
     let selected_user_id = if let Some(selected_user_id) = form.selected_user_id {
-        sqlx::query_scalar::<_, i64>("SELECT id FROM users WHERE id = ?")
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE id = ?")
             .bind(selected_user_id)
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(AppError::BadRequest(Problem::SelectedMemberMissing))?
+    } else if let Some(member_name) = member_name {
+        exact_member(&mut tx, member_name)
+            .await?
+            .ok_or(AppError::BadRequest(Problem::ExactNameRequired))?
     } else if let Some(new_user_name) = form.new_user_name {
         let trimmed_name = new_user_name.trim();
-        if trimmed_name.is_empty() || trimmed_name.chars().count() > 64 {
+        if trimmed_name.is_empty()
+            || trimmed_name.chars().count() > 64
+            || trimmed_name.chars().any(is_invisible)
+        {
             return Err(AppError::BadRequest(Problem::BadName));
         }
         let exists: bool =
@@ -863,7 +806,8 @@ async fn select_user(
         if exists {
             return Err(AppError::BadRequest(Problem::DuplicateName));
         }
-        sqlx::query_scalar("INSERT INTO users (name, is_admin) VALUES (?, 0) RETURNING id")
+        sqlx::query_scalar("INSERT INTO users (id, name) VALUES (?, ?) RETURNING id")
+            .bind(Uuid::new_v4())
             .bind(trimmed_name)
             .fetch_one(&mut *tx)
             .await?
@@ -893,6 +837,85 @@ async fn select_user(
     Ok(response)
 }
 
+/// Returns true for control characters and for common invisible or
+/// text-direction characters. Such characters make two names look the same.
+fn is_invisible(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character,
+            '\u{00AD}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+}
+
+/// Sends a plain form post back to its game card.
+///
+/// The `303 See Other` keeps a reload from posting the form again.
+fn card_redirect(slot_id: i64) -> Response {
+    Redirect::to(&format!("/slots#slot-{slot_id}")).into_response()
+}
+
+/// Finds the member whose name matches `name` exactly, ignoring the case of A–Z.
+///
+/// SQLite `NOCASE` folds only ASCII letters. The duplicate check for new
+/// members uses the same rule.
+///
+/// Older data can have names that differ only in case. Then only the
+/// case-sensitive match counts, so a typed name never picks another member.
+async fn exact_member(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    name: &str,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let matches: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id, name FROM users WHERE name = ? COLLATE NOCASE ORDER BY id")
+            .bind(name)
+            .fetch_all(&mut **tx)
+            .await?;
+    Ok(match matches.as_slice() {
+        [(id, _)] => Some(*id),
+        _ => matches
+            .iter()
+            .find(|(_, stored)| stored == name)
+            .map(|(id, _)| *id),
+    })
+}
+
+/// Asks a member without JavaScript to confirm a cancellation.
+///
+/// With JavaScript, the card posts the cancellation directly after a confirm
+/// dialog. Without it, the Cancel form opens this page instead.
+async fn cancel_page(
+    State(pool): State<SqlitePool>,
+    lang: Language,
+    Path(slot_id): Path<i64>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let Some(user) = current_user_from_headers(&pool, &headers).await? else {
+        return Ok(Redirect::to("/").into_response());
+    };
+    let slot = find_slot(&pool, slot_id)
+        .await?
+        .ok_or(AppError::BadRequest(Problem::SlotMissing))?;
+    if !slot.has_user(&user.id) || slot.has_started() {
+        return Ok(card_redirect(slot_id));
+    }
+    Ok(Html(
+        CancelConfirmTemplate {
+            title: lang.text.cancel_booking,
+            lang,
+            theme_awards: themes::awards(&pool, user.id).await?,
+            slot,
+            user_id: user.id,
+        }
+        .render()?,
+    )
+    .into_response())
+}
+
 fn identity_redirect(headers: &HeaderMap, destination: &str) -> Response {
     if headers
         .get("hx-request")
@@ -907,8 +930,10 @@ fn identity_redirect(headers: &HeaderMap, destination: &str) -> Response {
 async fn logout(
     State(pool): State<SqlitePool>,
     Extension(push_config): Extension<push::Config>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
+    origin::check_form_post(&headers, &uri, push_config.origin.as_deref())?;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     if let Some(token) = cookie_value(&headers, "admin_session") {
         sqlx::query("DELETE FROM admin_sessions WHERE token = ?")
@@ -963,10 +988,14 @@ async fn admin_login_form(
 
 async fn admin_login(
     State(pool): State<SqlitePool>,
+    Extension(push_config): Extension<push::Config>,
     lang: Language,
+    uri: Uri,
     headers: HeaderMap,
     Form(form): Form<AdminLoginForm>,
 ) -> Result<Response, AppError> {
+    // Without this check, a same-site page could post wrong passwords and lock out an admin.
+    origin::check_form_post(&headers, &uri, push_config.origin.as_deref())?;
     let user = current_user_from_headers(&pool, &headers)
         .await?
         .ok_or(AppError::IdentityChanged)?;
@@ -996,7 +1025,7 @@ async fn admin_login(
             .into_response());
     }
     if !bool::from(password.as_bytes().ct_eq(form.password.as_bytes())) {
-        sqlx::query("INSERT INTO admin_login_failures VALUES (?, ?)")
+        sqlx::query("INSERT INTO admin_login_failures (user_id, attempted_at) VALUES (?, ?)")
             .bind(user.id)
             .bind(now)
             .execute(&mut *tx)
@@ -1024,14 +1053,14 @@ async fn admin_login(
     let token: String = sqlx::query_scalar("SELECT lower(hex(randomblob(32)))")
         .fetch_one(&mut *tx)
         .await?;
-    sqlx::query("INSERT INTO admin_sessions VALUES (?, ?, ? + 43200)")
+    sqlx::query("INSERT INTO admin_sessions (token, user_id, expires_at) VALUES (?, ?, ? + 43200)")
         .bind(&token)
         .bind(user.id)
         .bind(now)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    let mut response = identity_redirect(&headers, "/slots?mode=admin");
+    let mut response = identity_redirect(&headers, "/slots");
     response
         .headers_mut()
         .append(header::SET_COOKIE, admin_cookie(&token, 43_200)?);
@@ -1050,8 +1079,11 @@ async fn revoke_admin_session(pool: &SqlitePool, headers: &HeaderMap) -> Result<
 
 async fn admin_logout(
     State(pool): State<SqlitePool>,
+    Extension(push_config): Extension<push::Config>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
+    origin::check_form_post(&headers, &uri, push_config.origin.as_deref())?;
     revoke_admin_session(&pool, &headers).await?;
     let mut response = identity_redirect(&headers, "/slots");
     response
@@ -1071,8 +1103,17 @@ async fn robots() -> &'static str {
     "User-agent: *\nDisallow: /"
 }
 
-async fn healthz() -> &'static str {
-    "ok"
+/// Returns `ok` when the database answers, and `503` when it does not.
+async fn healthz(State(pool): State<SqlitePool>) -> Response {
+    match sqlx::query("SELECT 1").execute(&pool).await {
+        Ok(_) => "ok".into_response(),
+        Err(error) => {
+            let mut response =
+                (StatusCode::SERVICE_UNAVAILABLE, "database unavailable").into_response();
+            error::record_causes(&mut response, &error);
+            response
+        }
+    }
 }
 
 async fn manifest(Extension(brand): Extension<Brand>) -> impl IntoResponse {
@@ -1096,155 +1137,7 @@ async fn service_worker(Extension(brand): Extension<Brand>) -> impl IntoResponse
     )
 }
 
-async fn pwa_js() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        include_str!("../assets/pwa.js"),
-    )
-}
-
-async fn icon_192(Extension(brand): Extension<Brand>) -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/png")],
-        match brand {
-            Brand::Hoopline => include_bytes!("../assets/icon-192.png").as_slice(),
-            Brand::Slomos => {
-                include_bytes!("../assets/img/favicons/manifest-icon-192.maskable.png").as_slice()
-            }
-        },
-    )
-}
-
-async fn icon_512(Extension(brand): Extension<Brand>) -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/png")],
-        match brand {
-            Brand::Hoopline => include_bytes!("../assets/icon-512.png").as_slice(),
-            Brand::Slomos => {
-                include_bytes!("../assets/img/favicons/manifest-icon-512.maskable.png").as_slice()
-            }
-        },
-    )
-}
-
-async fn maskable_icon() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/png")],
-        include_bytes!("../assets/img/favicons/manifest-icon-maskable.png").as_slice(),
-    )
-}
-
-async fn apple_touch_icon(Extension(brand): Extension<Brand>) -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/png")],
-        match brand {
-            Brand::Hoopline => include_bytes!("../assets/apple-touch-icon.png").as_slice(),
-            Brand::Slomos => {
-                include_bytes!("../assets/img/favicons/apple-touch-icon.png").as_slice()
-            }
-        },
-    )
-}
-
-async fn favicon_ico() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/vnd.microsoft.icon")],
-        include_bytes!("../assets/img/favicons/favicon.ico").as_slice(),
-    )
-}
-
-async fn favicon_svg() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/svg+xml")],
-        include_bytes!("../assets/img/favicons/favicon.svg").as_slice(),
-    )
-}
-
-async fn slomos_logo() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/svg+xml")],
-        include_bytes!("../assets/img/slomos-logo.svg").as_slice(),
-    )
-}
-
-async fn app_css() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-        include_str!("../assets/app.css"),
-    )
-}
-
-async fn app_js() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        include_str!("../assets/app.js"),
-    )
-}
-
-async fn htmx_js() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        include_str!("../assets/htmx.min.js"),
-    )
-}
-
-async fn name_search_js() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        include_str!("../assets/name-search.js"),
-    )
-}
-
-async fn rockets_wallpaper() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/webp")],
-        include_bytes!("../assets/wallpaper/rockets.webp").as_slice(),
-    )
-}
-
-async fn bulls_wallpaper() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/webp")],
-        include_bytes!("../assets/wallpaper/bulls.webp").as_slice(),
-    )
-}
-
-async fn germany_wallpaper() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/webp")],
-        include_bytes!("../assets/wallpaper/germany.webp").as_slice(),
-    )
-}
-
-async fn dirk_wallpaper() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/webp")],
-        include_bytes!("../assets/wallpaper/dirk_nowitzki_2011_retro.webp").as_slice(),
-    )
-}
-
-async fn bird_wallpaper() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/webp")],
-        include_bytes!("../assets/wallpaper/larry_bird_dark_graphic_novel.webp").as_slice(),
-    )
-}
-
-async fn alba_wallpaper() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/webp")],
-        include_bytes!("../assets/wallpaper/alba_berlin_2026_yellow_blue.webp").as_slice(),
-    )
-}
-
-async fn knicks_wallpaper() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "image/webp")],
-        include_bytes!("../assets/wallpaper/knicks_2026_champions.webp").as_slice(),
-    )
-}
-
-fn user_cookie_header_value(user_id: i64) -> Result<HeaderValue, AppError> {
+fn user_cookie_header_value(user_id: Uuid) -> Result<HeaderValue, AppError> {
     identity_cookie(&user_id.to_string(), 31_536_000)
 }
 
@@ -1255,6 +1148,46 @@ fn identity_cookie(value: &str, max_age: u32) -> Result<HeaderValue, AppError> {
     Ok(HeaderValue::from_str(&value)?)
 }
 
+/// Whether cookies get the `Secure` attribute. [`app`] sets it from `COOKIE_SECURE`.
+static SECURE_COOKIES: OnceLock<bool> = OnceLock::new();
+
 fn secure_cookies() -> bool {
-    std::env::var("COOKIE_SECURE").as_deref() == Ok("true")
+    SECURE_COOKIES.get().copied().unwrap_or(false)
+}
+
+/// Reads `COOKIE_SECURE`. An unset or empty value means `false`.
+///
+/// # Errors
+///
+/// Returns a configuration error for a value other than `true` or `false`.
+fn parse_cookie_secure(value: Option<&str>) -> Result<bool, AppError> {
+    match value {
+        None | Some("" | "false") => Ok(false),
+        Some("true") => Ok(true),
+        Some(_) => Err(AppError::Configuration(
+            "COOKIE_SECURE must be true or false",
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cookie_secure_accepts_only_true_or_false() {
+        assert!(!parse_cookie_secure(None).unwrap());
+        assert!(!parse_cookie_secure(Some("")).unwrap());
+        assert!(!parse_cookie_secure(Some("false")).unwrap());
+        assert!(parse_cookie_secure(Some("true")).unwrap());
+        for value in ["1", "0", "yes", "TRUE", "True", " true"] {
+            assert!(
+                matches!(
+                    parse_cookie_secure(Some(value)),
+                    Err(AppError::Configuration(_))
+                ),
+                "{value}"
+            );
+        }
+    }
 }

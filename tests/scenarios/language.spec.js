@@ -15,7 +15,7 @@ test('a player can book, refresh, and cancel in German without changing identity
   await page.getByRole('button', { name: 'Weiter', exact: true }).click();
 
   const card = page.locator('#slot-2');
-  await expect(card.getByRole('heading', { level: 3 })).toHaveText('Di., 08.01.2030 · 20:00 Uhr');
+  await expect(card.getByRole('heading', { level: 3 })).toHaveText('Morgen · 20:00–22:00');
   await card.getByRole('button', { name: 'Anmelden', exact: true }).click();
   await expect(card.getByTestId('booking-status')).toHaveText('Dabei 🏀');
   await expect(page.locator('#announcements')).toHaveText(/Anmeldung gespeichert/);
@@ -29,7 +29,7 @@ test('a player can book, refresh, and cancel in German without changing identity
   });
   await card.getByRole('button', { name: 'Anmeldung zurückziehen' }).click();
   expect(await dialogText).toMatch(/^Anmeldung zurückziehen\?/);
-  await expect(card.getByTestId('booking-status')).toHaveText('Nicht angemeldet');
+  await expect(card.getByTestId('booking-status')).toHaveText(/^Noch \d+ Plätze? frei$/);
   await expect(page.locator('#announcements')).toHaveText(/Anmeldung zurückgezogen/);
 
   await page.goto('/slots#slot-2');
@@ -37,7 +37,7 @@ test('a player can book, refresh, and cancel in German without changing identity
   await expect(page).toHaveURL(/\/slots#slot-2$/);
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   await expect(page.locator('.identity-name')).toHaveText('Jamali');
-  await expect(card.getByTestId('booking-status')).toHaveText('Not booked');
+  await expect(card.getByTestId('booking-status')).toHaveText(/^\d+ spots? left$/);
 });
 
 test('admin pages keep German through login, updates, and validation', async ({ app }) => {
@@ -47,7 +47,7 @@ test('admin pages keep German through login, updates, and validation', async ({ 
   await expect(page).toHaveURL(/\/admin\/login$/);
   await page.getByLabel('Passwort', { exact: true }).fill('admin');
   await page.getByRole('button', { name: 'Admin-Bereich öffnen' }).click();
-  await expect(page).toHaveURL(/\/slots\?mode=admin$/);
+  await expect(page).toHaveURL(/\/slots$/);
   await expect(page.getByText('Admin-Modus')).toBeVisible();
 
   const edit = page.locator('#slot-2').getByRole('link', { name: 'Spiel bearbeiten' });
@@ -61,7 +61,7 @@ test('admin pages keep German through login, updates, and validation', async ({ 
   await page.getByRole('button', { name: 'Freigabezeit speichern' }).click();
   await expect(page.getByRole('heading', { name: 'Freigabe am Sonntag' })).toBeVisible();
   const error = await page.request.post('/admin/release-time', {
-    headers: { 'X-Hoopline-User': '1' },
+    headers: { 'X-Hoopline-User': '00000000-0000-0000-0000-000000000001' },
     form: { sunday_release_time: '02:00', revision: '1' },
   });
   expect(error.status()).toBe(400);
@@ -85,7 +85,7 @@ test.describe('language picker without JavaScript', () => {
 });
 
 test('the language form still works when app.js fails to load', async ({ page }) => {
-  await page.route('**/assets/app.js', route => route.abort());
+  await page.route(/\/assets\/app\.js(\?|$)/, route => route.abort());
   await page.goto('/');
   await page.getByLabel(/^Language/).selectOption('de');
   await page.getByRole('button', { name: 'Apply language' }).click();

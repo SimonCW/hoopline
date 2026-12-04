@@ -10,8 +10,19 @@ use tokio::{
     process::{Child, Command},
     time::timeout,
 };
+use uuid::Uuid;
 
 const DEADLINE: Duration = Duration::from_secs(20);
+
+/// Returns the fixture UUID of the player with this number.
+fn player(number: i64) -> Uuid {
+    Uuid::from_u128(number.try_into().unwrap())
+}
+
+/// Returns the number of the fixture player with this UUID.
+fn player_number(id: Uuid) -> i64 {
+    i64::try_from(id.as_u128()).unwrap()
+}
 
 pub struct Server {
     // Keep kill-on-drop as a fallback if an assertion panics before shutdown.
@@ -43,8 +54,8 @@ impl Server {
         let pool = db::init_pool(&database_url).await.unwrap();
         sqlx::raw_sql(
             "INSERT INTO users (id, name) VALUES
-             (1, 'Admin'), (2, 'Player'), (3, 'First waiter'),
-             (4, 'Second waiter'), (5, 'New member'), (6, 'Other member');
+             (x'00000000000000000000000000000001', 'Admin'), (x'00000000000000000000000000000002', 'Player'), (x'00000000000000000000000000000003', 'First waiter'),
+             (x'00000000000000000000000000000004', 'Second waiter'), (x'00000000000000000000000000000005', 'New member'), (x'00000000000000000000000000000006', 'Other member');
              INSERT INTO slots (id, datetime, venue, max_players, max_waitlist)
              VALUES (1, '2099-01-05T19:00:00Z', 'Race court', 2, 3);",
         )
@@ -152,6 +163,7 @@ impl Server {
             // Deliver no headers or body to the caller.
             downstream.shutdown().await.unwrap();
         });
+        let user = player(user);
         let request = self
             .client
             .post(format!("http://{proxy_address}/slots/1/signup"))
@@ -172,6 +184,7 @@ impl Server {
     }
 
     pub fn post(&self, path: &str, user: i64) -> RequestBuilder {
+        let user = player(user);
         self.client
             .post(format!("{}{path}", self.address))
             .header(header::COOKIE, format!("user_id={user}"))
@@ -181,7 +194,10 @@ impl Server {
     pub async fn admin_cookie(&self) -> String {
         let response = self
             .post("/admin/login", 1)
-            .form(&[("user_id", "1"), ("password", "race-test-password")])
+            .form(&[
+                ("user_id", "00000000-0000-0000-0000-000000000001"),
+                ("password", "race-test-password"),
+            ])
             .send()
             .await
             .unwrap();
@@ -193,7 +209,7 @@ impl Server {
             .next()
             .unwrap();
         assert!(session.starts_with("admin_session="));
-        format!("user_id=1; {session}")
+        format!("user_id=00000000-0000-0000-0000-000000000001; {session}")
     }
 
     pub async fn seed_roster(&self, entries: &[(i64, i64, bool)]) {
@@ -202,7 +218,7 @@ impl Server {
                 "INSERT INTO bookings (slot_id, user_id, position, is_waitlist)
                  VALUES (1, ?, ?, ?)",
             )
-            .bind(user)
+            .bind(player(user))
             .bind(position)
             .bind(waitlist)
             .execute(&self.pool)
@@ -212,13 +228,16 @@ impl Server {
     }
 
     pub async fn roster(&self) -> Vec<(i64, i64, bool)> {
-        sqlx::query_as(
+        sqlx::query_as::<_, (Uuid, i64, bool)>(
             "SELECT user_id, position, is_waitlist FROM bookings
              WHERE slot_id = 1 ORDER BY is_waitlist, position",
         )
         .fetch_all(&self.pool)
         .await
         .unwrap()
+        .into_iter()
+        .map(|(id, pos, waiting)| (player_number(id), pos, waiting))
+        .collect()
     }
 
     pub async fn revision(&self) -> i64 {

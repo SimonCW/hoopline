@@ -2,20 +2,21 @@
 
 import sqlite3
 import sys
+from uuid import UUID
 
 with sqlite3.connect(sys.argv[1]) as db:
     db.execute("PRAGMA foreign_keys = ON")
-    # Discard migration sample games in this new database, not in any shared DB.
+    # Discard generated games in this new database, not in any shared DB.
     db.execute("DELETE FROM bookings")
     db.execute("DELETE FROM slots")
     db.execute("UPDATE slot_schedules SET is_active = 0")
     db.executemany(
-        "INSERT INTO users (id, name, is_admin) VALUES (?, ?, ?)",
+        "INSERT INTO users (id, name) VALUES (?, ?)",
         [
-            (1001, "Scenario Alice", 0),
-            (1002, "Scenario Bob", 0),
-            (1003, "Scenario Admin", 1),
-            *[(1100 + index, f"Seed Player {index:02}", 0) for index in range(1, 15)],
+            (UUID(int=1001).bytes, "Scenario Alice"),
+            (UUID(int=1002).bytes, "Scenario Bob"),
+            (UUID(int=1003).bytes, "Scenario Admin"),
+            *[(UUID(int=1100 + index).bytes, f"Seed Player {index:02}") for index in range(1, 15)],
         ],
     )
     profile = sys.argv[2]
@@ -28,7 +29,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         db.executemany(
             """INSERT INTO bookings (slot_id, user_id, position, is_waitlist)
                VALUES (1001, ?, ?, 0)""",
-            [(1100 + index, index) for index in range(1, 15)],
+            [(UUID(int=1100 + index).bytes, index) for index in range(1, 15)],
         )
     elif profile == "release":
         db.execute(
@@ -38,11 +39,11 @@ with sqlite3.connect(sys.argv[1]) as db:
         )
     elif profile == "legacy":
         db.executemany(
-            "INSERT INTO users (id, name, is_admin) VALUES (?, ?, 0)",
-            enumerate(
+            "INSERT INTO users (id, name) VALUES (?, ?)",
+            ((UUID(int=index).bytes, name) for index, name in enumerate(
                 ["Alex", "Ben", "Chris", "Dani", "Eli", "Farid", "Gio", "Hana", "Ira", "Jamali"],
                 start=1,
-            ),
+            )),
         )
         db.executemany(
             """INSERT INTO slots (id, datetime, venue, max_players, max_waitlist)

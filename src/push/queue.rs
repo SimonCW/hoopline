@@ -274,13 +274,13 @@ mod tests {
 
     async fn seed(pool: &sqlx::SqlitePool) {
         sqlx::raw_sql(
-            "INSERT INTO users (id, name) VALUES (1, 'Player');
+            "INSERT INTO users (id, name) VALUES (x'00000000000000000000000000000001', 'Player');
              INSERT INTO slots (id, datetime, venue) VALUES (1, '2099-01-01T19:00:00Z', 'Court');
-             INSERT INTO bookings (id, slot_id, user_id, position, is_waitlist) VALUES (1, 1, 1, 1, 0);
+             INSERT INTO bookings (id, slot_id, user_id, position, is_waitlist) VALUES (1, 1, x'00000000000000000000000000000001', 1, 0);
              INSERT INTO push_devices (id, token_hash, user_id, endpoint, p256dh, auth, created_at, updated_at)
-             VALUES (1, x'01', 1, 'https://fcm.googleapis.com/test', 'key', 'auth', 0, 0);
+             VALUES (1, x'01', x'00000000000000000000000000000001', 'https://fcm.googleapis.com/test', 'key', 'auth', 0, 0);
              INSERT INTO push_jobs (kind, device_id, generation, user_id, booking_id, created_at, next_attempt_at, expires_at)
-             VALUES ('waitlist_promoted', 1, 0, 1, 1, 1000, 1000, 2800);",
+             VALUES ('waitlist_promoted', 1, 0, x'00000000000000000000000000000001', 1, 1000, 1000, 2800);",
         )
         .execute(pool)
         .await
@@ -387,7 +387,7 @@ mod tests {
         let pool = fixture().await;
         sqlx::query(
             "INSERT INTO push_jobs (kind, device_id, generation, user_id, created_at, next_attempt_at, expires_at)
-             VALUES ('test', 1, 0, 1, 1000, 1000, 2800)",
+             VALUES ('test', 1, 0, x'00000000000000000000000000000001', 1000, 1000, 2800)",
         )
         .execute(&pool)
         .await

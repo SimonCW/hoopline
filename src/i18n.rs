@@ -3,13 +3,14 @@
 use std::{convert::Infallible, future::ready};
 
 use axum::{
-    Form,
+    Extension, Form,
     extract::{FromRequestParts, OriginalUri, State},
     http::{HeaderMap, HeaderValue, Uri, header, request::Parts},
     response::Response,
 };
 use serde::Deserialize;
 use sqlx::SqlitePool;
+use uuid::Uuid;
 
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 
@@ -94,9 +95,82 @@ impl Locale {
         best.1
     }
 
+    /// Formats the start and end of a game relative to the application clock.
     pub(crate) fn game_time(self, slot: &Slot) -> String {
-        slot.parsed_datetime()
-            .map_or_else(|| slot.datetime.clone(), |time| self.local_time(time))
+        slot.local_start().map_or_else(
+            || slot.datetime.clone(),
+            |time| self.relative_time(time, slot.local_end(), crate::clock::now()),
+        )
+    }
+
+    /// Formats a Berlin time as "Today", "Tomorrow" or a short date, relative to `now`.
+    ///
+    /// With an `end`, the clock part is a range such as "20:00–22:00". The year
+    /// appears only when the date is not in the current Berlin year.
+    pub(crate) fn relative_time(
+        self,
+        time: DateTime<chrono_tz::Tz>,
+        end: Option<DateTime<chrono_tz::Tz>>,
+        now: DateTime<Utc>,
+    ) -> String {
+        self.format_game_time(time, end, now, true)
+    }
+
+    /// Formats a Berlin time as a short date, never as "Today" or "Tomorrow".
+    ///
+    /// Use it inside a sentence. The year rule is the same as in [`Self::relative_time`].
+    pub(crate) fn absolute_time(
+        self,
+        time: DateTime<chrono_tz::Tz>,
+        end: Option<DateTime<chrono_tz::Tz>>,
+        now: DateTime<Utc>,
+    ) -> String {
+        self.format_game_time(time, end, now, false)
+    }
+
+    fn format_game_time(
+        self,
+        time: DateTime<chrono_tz::Tz>,
+        end: Option<DateTime<chrono_tz::Tz>>,
+        now: DateTime<Utc>,
+        relative: bool,
+    ) -> String {
+        let today = now.with_timezone(&chrono_tz::Europe::Berlin).date_naive();
+        let date = time.date_naive();
+        let clock = match end {
+            Some(end) => format!("{}–{}", time.format("%H:%M"), end.format("%H:%M")),
+            None => time.format("%H:%M").to_string(),
+        };
+        let day = if !relative {
+            None
+        } else if date == today {
+            Some(self.pick("Today", "Heute"))
+        } else if today.succ_opt() == Some(date) {
+            Some(self.pick("Tomorrow", "Morgen"))
+        } else {
+            None
+        };
+        let same_year = date.year() == today.year();
+        match (self, day) {
+            (_, Some(day)) => format!("{day} · {clock}"),
+            // English days have no leading zero, for example "Mon, 7 Dec".
+            (Self::En, None) if same_year => format!("{} · {clock}", time.format("%a, %-d %b")),
+            (Self::En, None) => format!("{} · {clock}", time.format("%a, %-d %b %Y")),
+            // German numeric dates keep two digits, for example "Mo., 07.12.".
+            (Self::De, None) => {
+                let date = if same_year {
+                    time.format("%d.%m.")
+                } else {
+                    time.format("%d.%m.%Y")
+                };
+                format!("{}, {date} · {clock}", Self::german_weekday(time))
+            }
+        }
+    }
+
+    fn german_weekday(time: DateTime<chrono_tz::Tz>) -> &'static str {
+        ["Mo.", "Di.", "Mi.", "Do.", "Fr.", "Sa.", "So."]
+            [time.weekday().num_days_from_monday() as usize]
     }
 
     pub(crate) fn theme_awarded(self, award: &crate::themes::Award) -> String {
@@ -115,11 +189,11 @@ impl Locale {
     pub(crate) fn local_time(self, time: DateTime<chrono_tz::Tz>) -> String {
         match self {
             Self::En => time.format("%a, %d %b %Y · %H:%M").to_string(),
-            Self::De => {
-                let weekday = ["Mo.", "Di.", "Mi.", "Do.", "Fr.", "Sa.", "So."]
-                    [time.weekday().num_days_from_monday() as usize];
-                format!("{weekday}, {} Uhr", time.format("%d.%m.%Y · %H:%M"))
-            }
+            Self::De => format!(
+                "{}, {} Uhr",
+                Self::german_weekday(time),
+                time.format("%d.%m.%Y · %H:%M")
+            ),
         }
     }
 
@@ -128,12 +202,12 @@ impl Locale {
             return String::new();
         };
         match self {
-            Self::En => format!("Week of {}", monday.format("%d %b %Y")),
+            Self::En => format!("Week of {}", monday.format("%-d %b %Y")),
             Self::De => format!("Woche ab {}", monday.format("%d.%m.%Y")),
         }
     }
 
-    pub(crate) fn booking_status(self, slot: &Slot, user: Option<&i64>) -> String {
+    pub(crate) fn booking_status(self, slot: &Slot, user: Option<&Uuid>) -> String {
         let text = self.text();
         match slot.booking_status(user.copied()) {
             BookingStatus::Waiting(place) => match self {
@@ -142,26 +216,20 @@ impl Locale {
             },
             BookingStatus::Confirmed => text.confirmed.into(),
             BookingStatus::Started => text.started.into(),
-            BookingStatus::Open => text.not_booked.into(),
-            BookingStatus::Full => text.full.into(),
-        }
-    }
-
-    pub(crate) fn player_capacity(self, slot: &Slot) -> String {
-        let count = slot.players.len();
-        let max = slot.max_players;
-        match self {
-            Self::En => format!("{count}/{max} players"),
-            Self::De => format!("{count} von {max} Plätzen belegt"),
-        }
-    }
-
-    pub(crate) fn waitlist_capacity(self, slot: &Slot) -> String {
-        let count = slot.waitlist.len();
-        let max = slot.max_waitlist;
-        match self {
-            Self::En => format!("{count}/{max} waitlist"),
-            Self::De => format!("{count} von {max} auf der Warteliste"),
+            BookingStatus::Open { spots_left } => match (self, spots_left) {
+                (Self::En, 1) => "1 spot left".into(),
+                (Self::En, _) => format!("{spots_left} spots left"),
+                (Self::De, 1) => "Noch 1 Platz frei".into(),
+                (Self::De, _) => format!("Noch {spots_left} Plätze frei"),
+            },
+            BookingStatus::WaitlistOpen {
+                waiting,
+                max_waitlist,
+            } => match self {
+                Self::En => format!("Full · waitlist {waiting}/{max_waitlist}"),
+                Self::De => format!("Voll · Warteliste {waiting}/{max_waitlist}"),
+            },
+            BookingStatus::Full => text.lists_full.into(),
         }
     }
 
@@ -174,6 +242,20 @@ impl Locale {
                 format!("{players} {player} · {waiting} waiting")
             }
             Self::De => format!("{players} auf der Spielerliste · {waiting} auf der Warteliste"),
+        }
+    }
+
+    /// The question on the cancel confirmation page for members without JavaScript.
+    pub(crate) fn cancel_question(self, slot: &Slot) -> String {
+        // Inside a sentence, "Today" would need a lower-case letter. Use the date.
+        let game = slot.local_start().map_or_else(
+            || slot.datetime.clone(),
+            |time| self.absolute_time(time, slot.local_end(), crate::clock::now()),
+        );
+        let venue = &slot.venue;
+        match self {
+            Self::En => format!("Cancel your booking for {game} at {venue}?"),
+            Self::De => format!("Anmeldung für {game} ({venue}) zurückziehen?"),
         }
     }
 
@@ -195,6 +277,13 @@ impl Locale {
         match self {
             Self::En => format!("Move {name} down"),
             Self::De => format!("{name} nach unten verschieben"),
+        }
+    }
+
+    pub(crate) fn remove_member(self, name: &str) -> String {
+        match self {
+            Self::En => format!("Remove {name}"),
+            Self::De => format!("{name} entfernen"),
         }
     }
 
@@ -348,7 +437,13 @@ fn page_path(value: &str) -> Option<&str> {
         .strip_prefix("/admin/slots/")
         .and_then(|id| id.strip_suffix("/edit"))
         .is_some_and(|id| id.parse::<i64>().is_ok());
-    (matches!(path, "/" | "/slots" | "/admin/login" | "/admin/schedule") || is_game_editor)
+    let is_cancel_page = path
+        .strip_prefix("/slots/")
+        .and_then(|id| id.strip_suffix("/cancel"))
+        .is_some_and(|id| id.parse::<i64>().is_ok());
+    (matches!(path, "/" | "/slots" | "/admin/login" | "/admin/schedule")
+        || is_game_editor
+        || is_cancel_page)
         .then_some(value)
 }
 
@@ -360,9 +455,12 @@ pub(crate) struct LanguageForm {
 
 pub(crate) async fn change_language(
     State(pool): State<SqlitePool>,
+    Extension(push_config): Extension<push::Config>,
+    uri: Uri,
     headers: HeaderMap,
     Form(form): Form<LanguageForm>,
 ) -> Result<Response, AppError> {
+    crate::origin::check_form_post(&headers, &uri, push_config.origin.as_deref())?;
     push::update_language(&pool, &headers, form.locale).await?;
     let mut response = identity_redirect(&headers, page_path(&form.return_to).unwrap_or("/"));
     let secure = if crate::secure_cookies() {
@@ -392,7 +490,7 @@ copybook! {
     language: "Language (reloads page)", "Sprache (Seite lädt neu)";
     apply_language: "Apply language", "Sprache übernehmen";
     skip_to_content: "Skip to content", "Zum Inhalt";
-    enable_javascript: "Enable JavaScript to select your name and manage bookings.", "Aktiviere JavaScript, um deinen Namen auszuwählen und Anmeldungen zu verwalten.";
+    enable_javascript: "Booking works without JavaScript. To sign in, type your name exactly as it is saved. Name suggestions, the refresh button, waitlist alerts, themes, and the admin editors need JavaScript.", "Die Anmeldung zu Spielen funktioniert ohne JavaScript. Gib deinen Namen genau so ein, wie er gespeichert ist. Namensvorschläge, die Schaltfläche zum Aktualisieren, Wartelisten-Benachrichtigungen, Designs und die Admin-Bearbeitung brauchen JavaScript.";
     install: "Install {app}", "{app} installieren";
     install_button: "Install", "Installieren";
     dismiss_install: "Dismiss install banner", "Installationshinweis ausblenden";
@@ -433,13 +531,13 @@ copybook! {
     admin_mode: "Admin mode", "Admin-Modus";
     edit_schedule: "Edit recurring schedule", "Spielplan bearbeiten";
     generate_games: "Generate open games", "Freigegebene Spiele erstellen";
+    generate_games_help: "Hoopline creates released games every minute. Use this button to create them now and to see which games were skipped.", "Hoopline erstellt freigegebene Spiele jede Minute. Mit dieser Schaltfläche erstellst du sie sofort und siehst, welche Spiele übersprungen wurden.";
     no_games: "No upcoming slots", "Keine anstehenden Spiele";
     no_games_help: "Please check again soon. New games open on Sunday evening.", "Schau bald wieder vorbei. Neue Spiele werden am Sonntagabend freigegeben.";
     enable_alerts: "Notify me if I move up", "Benachrichtige mich, wenn ich nachrücke";
     alert_off: "Promotion alerts are off on this device", "Benachrichtigungen zum Nachrücken sind auf diesem Gerät aus";
     alert_hint: "Allow notifications to get an alert if you move up.", "Erlaube Benachrichtigungen, um vom Nachrücken zu erfahren.";
     changed_game: "Changed game", "Geändertes Spiel";
-    availability: "Availability", "Verfügbarkeit";
     player_list: "Players", "Spielerliste";
     waitlist: "Waitlist", "Warteliste";
     edit_game: "Edit this game", "Spiel bearbeiten";
@@ -447,14 +545,21 @@ copybook! {
     select_to_join: "Select your name to join", "Wähle deinen Namen, um dich anzumelden";
     confirm_cancel: "Cancel your booking? If you join again, you will go to the end of the current list.", "Anmeldung zurückziehen? Wenn du dich erneut anmeldest, kommst du ans Ende der aktuellen Liste.";
     cancel_booking: "Cancel booking", "Anmeldung zurückziehen";
+    keep_booking: "Keep booking", "Anmeldung behalten";
+    cancel_requeue_help: "If you join again, you will go to the end of the current list.", "Wenn du dich erneut anmeldest, kommst du ans Ende der aktuellen Liste.";
     signup: "Sign Up", "Anmelden";
     join_waitlist: "Join Waitlist", "Auf die Warteliste";
     lists_full: "Player list and waitlist are full.", "Spielerliste und Warteliste sind voll.";
     add_a_member: "Add a member", "Mitglied hinzufügen";
     member: "Member", "Mitglied";
     select_member: "Select a member", "Mitglied auswählen";
-    list: "List", "Liste";
-    override_waitlist: "Adding a player overrides the waitlist order.", "Wenn du jemanden zur Spielerliste hinzufügst, umgehst du die Reihenfolge der Warteliste.";
+    admin_search_placeholder: "Type a member name", "Namen eingeben";
+    admin_search_none: "No matching members.", "Keine passenden Mitglieder.";
+    admin_search_one: "1 matching member.", "1 passendes Mitglied.";
+    admin_search_many: "{count} matching members.", "{count} passende Mitglieder.";
+    admin_search_selected: "{name} selected. Choose the list, then Add member.", "{name} ausgewählt. Wähle die Liste und dann „Mitglied hinzufügen“.";
+    admin_search_required: "Select a member from the suggestions.", "Wähle ein Mitglied aus den Vorschlägen.";
+    admin_add_placement: "The member gets a free player place. When the player list is full, the member goes on the waitlist.", "Das Mitglied bekommt einen freien Platz auf der Spielerliste. Wenn die Spielerliste voll ist, kommt es auf die Warteliste.";
     auto_promote_admin: "A waitlisted member moves up automatically when a player is removed.", "Wenn du jemanden von der Spielerliste entfernst, rückt automatisch ein Mitglied von der Warteliste nach.";
     add_member: "Add member", "Mitglied hinzufügen";
     who_plays: "Who's playing?", "Wer spielt mit?";
@@ -465,7 +570,6 @@ copybook! {
     up: "Up", "Nach oben";
     down: "Down", "Nach unten";
     confirm_remove_waiter: "Remove this waitlist member?", "Dieses Mitglied von der Warteliste entfernen?";
-    promote: "Promote", "Nachrücken lassen";
     waitlist_help: "First in line moves up automatically when a player cancels. Check your booking here. Promotion alerts depend on this device and may not arrive.", "Wird ein Platz frei, rückt die erste Person auf der Warteliste automatisch nach. Prüfe deine Anmeldung hier. Ob Benachrichtigungen ankommen, hängt von diesem Gerät ab.";
     admin_login: "Admin login", "Admin-Anmeldung";
     password: "Password", "Passwort";
@@ -482,6 +586,7 @@ copybook! {
     saturday: "Saturday", "Samstag";
     sunday: "Sunday", "Sonntag";
     berlin_time: "Berlin time", "Berliner Zeit";
+    duration_minutes: "Length in minutes", "Dauer in Minuten";
     location: "Location", "Spielort";
     map_link: "Maps link (optional)", "Kartenlink (optional)";
     player_capacity: "Player capacity", "Plätze auf der Spielerliste";
@@ -507,12 +612,10 @@ copybook! {
     back_to_slots: "Back to slots", "Zurück zu den Spielen";
     confirmed: "Confirmed 🏀", "Dabei 🏀";
     started: "Slot has started", "Spiel hat begonnen";
-    not_booked: "Not booked", "Nicht angemeldet";
-    full: "Slot full", "Spiel voll";
     booking_cancelled: "Booking cancelled. You are no longer on this list.", "Anmeldung zurückgezogen. Du stehst nicht mehr auf der Liste.";
     player_removed: "Player removed. The waitlist has been updated.", "Person entfernt. Die Warteliste wurde aktualisiert.";
-    waitlist_promoted: "Waitlist player promoted.", "Person von der Warteliste nachgerückt.";
-    member_added: "Member added.", "Mitglied hinzugefügt.";
+    member_added_to_players: "Member added to the player list.", "Mitglied zur Spielerliste hinzugefügt.";
+    member_added_to_waitlist: "Member added to the waitlist.", "Mitglied zur Warteliste hinzugefügt.";
     waitlist_updated: "Waitlist updated.", "Warteliste aktualisiert.";
     alert_failed_booking: "Alerts could not be enabled. Check your booking here.", "Benachrichtigungen konnten nicht aktiviert werden. Prüfe deine Anmeldung hier.";
     alert_on: "Promotion alerts are on for this device.", "Benachrichtigungen zum Nachrücken sind auf diesem Gerät aktiv.";
@@ -542,4 +645,214 @@ copybook! {
     alerts_help: "Get an alert if you move up. Check your booking here if no alert arrives.", "Lass dich benachrichtigen, wenn du nachrückst. Prüfe deine Anmeldung hier, wenn keine Benachrichtigung ankommt.";
     setting_up_alerts: "Setting up alerts…", "Benachrichtigungen werden eingerichtet …";
     alerts_setup_failed: "Alerts could not be enabled. Try again.", "Benachrichtigungen konnten nicht aktiviert werden. Versuche es erneut.";
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Locale;
+    use crate::models::{RosterEntry, Slot};
+    use uuid::Uuid;
+
+    fn player(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
+
+    fn game(starts_at: &str, players: u128, waiting: u128) -> Slot {
+        let entry = |user_id| RosterEntry {
+            user_id: player(user_id),
+            name: format!("Member {user_id}"),
+        };
+        Slot {
+            id: 1,
+            revision: 0,
+            is_override: false,
+            datetime: starts_at.into(),
+            starts_at: chrono::DateTime::parse_from_rfc3339(starts_at)
+                .ok()
+                .map(|time| time.with_timezone(&chrono::Utc)),
+            venue: "Court".into(),
+            map_url: String::new(),
+            max_players: 10,
+            max_waitlist: 5,
+            duration_minutes: 120,
+            players: (1..=players).map(entry).collect(),
+            waitlist: (101..101 + waiting).map(entry).collect(),
+        }
+    }
+
+    #[test]
+    fn booking_status_names_one_clear_state_in_both_languages() {
+        let future = "2099-01-05T19:00:00Z";
+        let cases = [
+            (
+                game(future, 0, 0),
+                None,
+                "10 spots left",
+                "Noch 10 Plätze frei",
+            ),
+            (
+                game(future, 9, 0),
+                Some(500),
+                "1 spot left",
+                "Noch 1 Platz frei",
+            ),
+            (
+                game(future, 10, 2),
+                Some(500),
+                "Full · waitlist 2/5",
+                "Voll · Warteliste 2/5",
+            ),
+            (
+                game(future, 10, 5),
+                Some(500),
+                "Player list and waitlist are full.",
+                "Spielerliste und Warteliste sind voll.",
+            ),
+            (game(future, 10, 5), Some(3), "Confirmed 🏀", "Dabei 🏀"),
+            (
+                game(future, 10, 5),
+                Some(102),
+                "Waitlist #2",
+                "Warteliste: Platz 2",
+            ),
+            (
+                game("2000-01-05T19:00:00Z", 3, 0),
+                Some(500),
+                "Slot has started",
+                "Spiel hat begonnen",
+            ),
+        ];
+        for (slot, user, english, german) in cases {
+            let user = user.map(player);
+            assert_eq!(Locale::En.booking_status(&slot, user.as_ref()), english);
+            assert_eq!(Locale::De.booking_status(&slot, user.as_ref()), german);
+        }
+    }
+
+    #[test]
+    fn game_dates_are_relative_and_omit_the_current_year() {
+        use chrono::TimeZone;
+        let berlin = |y, m, d, h| {
+            chrono_tz::Europe::Berlin
+                .with_ymd_and_hms(y, m, d, h, 0, 0)
+                .single()
+                .unwrap()
+        };
+        // 23:30 Berlin time on 9 December.
+        let now = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 9, 22, 30, 0)
+            .unwrap();
+        let cases = [
+            (berlin(2026, 12, 9, 20), "Today · 20:00", "Heute · 20:00"),
+            (
+                berlin(2026, 12, 10, 20),
+                "Tomorrow · 20:00",
+                "Morgen · 20:00",
+            ),
+            (
+                berlin(2026, 12, 17, 20),
+                "Thu, 17 Dec · 20:00",
+                "Do., 17.12. · 20:00",
+            ),
+            (
+                berlin(2027, 1, 4, 20),
+                "Mon, 4 Jan 2027 · 20:00",
+                "Mo., 04.01.2027 · 20:00",
+            ),
+        ];
+        for (time, english, german) in cases {
+            assert_eq!(Locale::En.relative_time(time, None, now), english);
+            assert_eq!(Locale::De.relative_time(time, None, now), german);
+        }
+        let end = Some(berlin(2026, 12, 17, 21) + chrono::TimeDelta::minutes(45));
+        assert_eq!(
+            Locale::En.relative_time(berlin(2026, 12, 17, 20), end, now),
+            "Thu, 17 Dec · 20:00–21:45"
+        );
+        assert_eq!(
+            Locale::De.relative_time(berlin(2026, 12, 9, 20), end, now),
+            "Heute · 20:00–21:45"
+        );
+        // 00:30 Berlin time on 10 December: Berlin midnight decides "today", not UTC midnight.
+        let late = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 9, 23, 30, 0)
+            .unwrap();
+        assert_eq!(
+            Locale::En.relative_time(berlin(2026, 12, 10, 20), None, late),
+            "Today · 20:00"
+        );
+        let new_year = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 31, 12, 0, 0)
+            .unwrap();
+        assert_eq!(
+            Locale::En.relative_time(berlin(2027, 1, 1, 20), None, new_year),
+            "Tomorrow · 20:00"
+        );
+        // Inside a sentence, the date replaces "Today".
+        assert_eq!(
+            Locale::En.absolute_time(berlin(2026, 12, 9, 20), None, now),
+            "Wed, 9 Dec · 20:00"
+        );
+        assert_eq!(
+            Locale::De.absolute_time(berlin(2026, 12, 9, 20), None, now),
+            "Mi., 09.12. · 20:00"
+        );
+        // German game times have no "Uhr", also with an end time.
+        let end = berlin(2026, 12, 8, 21) + chrono::Duration::minutes(45);
+        assert_eq!(
+            Locale::De.absolute_time(berlin(2026, 12, 8, 20), Some(end), now),
+            "Di., 08.12. · 20:00–21:45"
+        );
+    }
+
+    #[test]
+    fn today_follows_berlin_dates_across_daylight_saving_changes() {
+        use chrono::TimeZone;
+        let berlin = |y, m, d, h| {
+            chrono_tz::Europe::Berlin
+                .with_ymd_and_hms(y, m, d, h, 0, 0)
+                .single()
+                .unwrap()
+        };
+        // 00:30 Berlin time (CET) on 28 March 2027; clocks go forward at 02:00.
+        let spring = chrono::Utc
+            .with_ymd_and_hms(2027, 3, 27, 23, 30, 0)
+            .unwrap();
+        assert_eq!(
+            Locale::En.relative_time(berlin(2027, 3, 28, 20), None, spring),
+            "Today · 20:00"
+        );
+        assert_eq!(
+            Locale::De.relative_time(berlin(2027, 3, 29, 20), None, spring),
+            "Morgen · 20:00"
+        );
+        // 00:30 Berlin time (CEST) on 31 October 2027; clocks go back at 03:00.
+        let autumn = chrono::Utc
+            .with_ymd_and_hms(2027, 10, 30, 22, 30, 0)
+            .unwrap();
+        let start = berlin(2027, 10, 31, 20);
+        assert_eq!(
+            Locale::En.relative_time(start, Some(start + chrono::TimeDelta::minutes(105)), autumn),
+            "Today · 20:00–21:45"
+        );
+    }
+
+    #[test]
+    fn capacity_bar_marks_a_full_player_list() {
+        let open = game("2099-01-05T19:00:00Z", 4, 0);
+        assert_eq!(open.player_fill_percent(), 40);
+        assert!(!open.players_full());
+        assert_eq!(open.status_kind(None), "open");
+        let full = game("2099-01-05T19:00:00Z", 10, 1);
+        assert_eq!(full.player_fill_percent(), 100);
+        assert!(full.players_full());
+        assert_eq!(full.status_kind(None), "full");
+        assert_eq!(full.status_kind(Some(player(101))), "booked");
+    }
+
+    #[test]
+    fn admin_roster_labels_name_the_member_in_both_languages() {
+        assert_eq!(Locale::En.remove_member("Ana"), "Remove Ana");
+        assert_eq!(Locale::De.remove_member("Ana"), "Ana entfernen");
+    }
 }

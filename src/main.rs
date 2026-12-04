@@ -1,4 +1,4 @@
-use hoopline::app;
+use hoopline::{app, error::with_causes};
 
 #[tokio::main]
 async fn main() {
@@ -9,9 +9,11 @@ async fn main() {
 }
 
 async fn run() -> Result<(), String> {
+    // HTTP responses keep their generic messages. Server and database errors
+    // go to standard error with their causes.
     let app = app()
         .await
-        .map_err(|error| format!("failed to initialize app: {error}"))?;
+        .map_err(|error| format!("failed to initialize app: {}", with_causes(&error)))?;
     let port = std::env::var("PORT")
         .ok()
         .and_then(|value| value.parse::<u16>().ok())
@@ -31,4 +33,28 @@ async fn run() -> Result<(), String> {
     .await
     .map_err(|error| format!("server crashed: {error}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use hoopline::error::{AppError, with_causes};
+    use sqlx::migrate::MigrateError;
+
+    #[test]
+    fn startup_error_shows_the_migration_cause_once() {
+        let error = AppError::from(sqlx::Error::from(MigrateError::VersionMissing(2)));
+        assert_eq!(
+            with_causes(&error),
+            "database error: migration 2 was previously applied but is missing in the resolved migrations"
+        );
+    }
+
+    #[test]
+    fn startup_error_without_cause_is_unchanged() {
+        let error = AppError::Configuration("VAPID_SUBJECT is required");
+        assert_eq!(
+            with_causes(&error),
+            "configuration error: VAPID_SUBJECT is required"
+        );
+    }
 }

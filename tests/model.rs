@@ -15,18 +15,22 @@ use hoopline::{
 use proptest::{prelude::*, test_runner::FileFailurePersistence};
 use sqlx::{Row, SqlitePool};
 use tower::ServiceExt;
+use uuid::Uuid;
 
 const USER_COUNT: i64 = 8;
+fn fixture_id(user: i64) -> Uuid {
+    Uuid::from_u128(user.try_into().unwrap())
+}
+
 const SLOT_ID: i64 = 1;
 
 #[derive(Clone, Copy, Debug)]
 enum Action {
     Signup(i64),
     Cancel(i64),
-    Add { user: i64, waitlist: bool },
+    Add(i64),
     Move { user: i64, up: bool },
     Remove(i64),
-    Promote(i64),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -41,12 +45,10 @@ fn steps() -> impl Strategy<Value = Step> {
         prop_oneof![
             4 => user.clone().prop_map(Action::Signup),
             2 => user.clone().prop_map(Action::Cancel),
-            3 => (user.clone(), any::<bool>())
-                .prop_map(|(user, waitlist)| Action::Add { user, waitlist }),
+            3 => user.clone().prop_map(Action::Add),
             2 => (user.clone(), any::<bool>())
                 .prop_map(|(user, up)| Action::Move { user, up }),
-            2 => user.clone().prop_map(Action::Remove),
-            2 => user.prop_map(Action::Promote),
+            2 => user.prop_map(Action::Remove),
         ],
         any::<bool>(),
     )
@@ -99,20 +101,28 @@ impl Model {
         }
     }
 
+    /// Places a new member like a sign-up: a free player place first, then
+    /// the waitlist. Returns `None` when both lists are full.
+    fn place(&mut self, user: i64) -> Option<SignupOutcome> {
+        if self.players.len() < self.max_players {
+            self.players.push(user);
+            Some(SignupOutcome::AddedPlayer)
+        } else if self.waitlist.len() < self.max_waitlist {
+            self.waitlist.push(user);
+            Some(SignupOutcome::AddedWaitlist)
+        } else {
+            None
+        }
+    }
+
     fn apply(&mut self, step: Step) -> Outcome {
         match step.action {
             Action::Signup(user) => {
                 let outcome = if self.contains(user) {
                     SignupOutcome::AlreadySignedUp
-                } else if self.players.len() < self.max_players {
-                    // Explicit admin waitlist placement does not reserve player places.
-                    self.players.push(user);
+                } else if let Some(outcome) = self.place(user) {
                     self.revision += 1;
-                    SignupOutcome::AddedPlayer
-                } else if self.waitlist.len() < self.max_waitlist {
-                    self.waitlist.push(user);
-                    self.revision += 1;
-                    SignupOutcome::AddedWaitlist
+                    outcome
                 } else {
                     SignupOutcome::Full
                 };
@@ -144,22 +154,8 @@ impl Model {
 
     fn apply_admin(&mut self, action: Action) -> bool {
         match action {
-            Action::Add { user, waitlist } => {
-                if self.contains(user) {
-                    return false;
-                }
-                // An admin selects the list. Do not automatically fill player places.
-                let (list, capacity) = if waitlist {
-                    (&mut self.waitlist, self.max_waitlist)
-                } else {
-                    (&mut self.players, self.max_players)
-                };
-                if list.len() >= capacity {
-                    return false;
-                }
-                list.push(user);
-                true
-            }
+            // An admin add places the member like a sign-up, also after the start.
+            Action::Add(user) => !self.contains(user) && self.place(user).is_some(),
             Action::Move { user, up } => {
                 let Some(index) = self.waitlist.iter().position(|id| *id == user) else {
                     return false;
@@ -178,17 +174,6 @@ impl Model {
                 true
             }
             Action::Remove(user) => self.remove(user),
-            Action::Promote(user) => {
-                if self.players.len() >= self.max_players {
-                    return false;
-                }
-                let Some(index) = self.waitlist.iter().position(|id| *id == user) else {
-                    return false;
-                };
-                // An admin may select any waiter, not only the first.
-                self.players.push(self.waitlist.remove(index));
-                true
-            }
             Action::Signup(_) | Action::Cancel(_) => unreachable!(),
         }
     }
@@ -197,28 +182,31 @@ impl Model {
 async fn execute(pool: &SqlitePool, step: Step, revision: i64) -> Outcome {
     let (path, fields) = match step.action {
         Action::Signup(user) => {
-            return Outcome::Signup(db::signup_for_slot(pool, SLOT_ID, user).await.unwrap());
-        }
-        Action::Cancel(user) => {
-            return Outcome::Cancel(
-                db::cancel_booking_for_slot(pool, SLOT_ID, user)
+            return Outcome::Signup(
+                db::signup_for_slot(pool, SLOT_ID, fixture_id(user))
                     .await
                     .unwrap(),
             );
         }
-        Action::Add { user, waitlist } => (
+        Action::Cancel(user) => {
+            return Outcome::Cancel(
+                db::cancel_booking_for_slot(pool, SLOT_ID, fixture_id(user))
+                    .await
+                    .unwrap(),
+            );
+        }
+        Action::Add(user) => (
             "/admin/slots/1/add".to_owned(),
-            format!(
-                "user_id={user}&list={}",
-                if waitlist { "waitlist" } else { "players" }
-            ),
+            format!("user_id={}", fixture_id(user)),
         ),
         Action::Move { user, up } => (
-            format!("/admin/slots/1/move/{user}"),
+            format!("/admin/slots/1/move/{}", fixture_id(user)),
             format!("direction={}", if up { "up" } else { "down" }),
         ),
-        Action::Remove(user) => (format!("/admin/slots/1/remove/{user}"), String::new()),
-        Action::Promote(user) => (format!("/admin/slots/1/promote/{user}"), String::new()),
+        Action::Remove(user) => (
+            format!("/admin/slots/1/remove/{}", fixture_id(user)),
+            String::new(),
+        ),
     };
     let revision = if step.stale { revision - 1 } else { revision };
     let response = app_with_pool(pool.clone())
@@ -226,8 +214,11 @@ async fn execute(pool: &SqlitePool, step: Step, revision: i64) -> Outcome {
             Request::builder()
                 .method("POST")
                 .uri(path)
-                .header(header::COOKIE, "user_id=1; admin_session=model-session")
-                .header("x-hoopline-user", "1")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000001; admin_session=model-session",
+                )
+                .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::from(format!("revision={revision}&{fields}")))
                 .unwrap(),
@@ -239,17 +230,35 @@ async fn execute(pool: &SqlitePool, step: Step, revision: i64) -> Outcome {
 
 async fn check_roster(pool: &SqlitePool, model: &Model, context: &str) {
     let slot = db::find_slot(pool, SLOT_ID).await.unwrap().unwrap();
-    assert_eq!(slot.player_user_ids, model.players, "{context}");
-    assert_eq!(slot.waitlist_user_ids, model.waitlist, "{context}");
+    assert_eq!(
+        slot.player_ids(),
+        model
+            .players
+            .iter()
+            .copied()
+            .map(fixture_id)
+            .collect::<Vec<_>>(),
+        "{context}"
+    );
+    assert_eq!(
+        slot.waitlist_ids(),
+        model
+            .waitlist
+            .iter()
+            .copied()
+            .map(fixture_id)
+            .collect::<Vec<_>>(),
+        "{context}"
+    );
     assert_eq!(slot.revision, model.revision, "{context}");
     assert_eq!(slot.max_players, model.max_players, "{context}");
     assert_eq!(slot.max_waitlist, model.max_waitlist, "{context}");
     assert!(slot.players.len() <= slot.max_players, "{context}");
     assert!(slot.waitlist.len() <= slot.max_waitlist, "{context}");
     let unique: HashSet<_> = slot
-        .player_user_ids
-        .iter()
-        .chain(&slot.waitlist_user_ids)
+        .player_ids()
+        .into_iter()
+        .chain(slot.waitlist_ids())
         .collect();
     assert_eq!(
         unique.len(),
@@ -278,7 +287,11 @@ async fn check_roster(pool: &SqlitePool, model: &Model, context: &str) {
         } else {
             &model.waitlist
         };
-        assert_eq!(row.get::<i64, _>("user_id"), expected[index], "{context}");
+        assert_eq!(
+            row.get::<Uuid, _>("user_id"),
+            fixture_id(expected[index]),
+            "{context}"
+        );
     }
 }
 
@@ -290,15 +303,14 @@ async fn scenario(max_players: usize, max_waitlist: usize, steps: &[Step]) {
     );
     let pool = db::init_pool(&url).await.unwrap();
     for user in 1..=USER_COUNT {
-        db::create_user(&pool, &format!("Member {user}"))
+        sqlx::query("INSERT INTO users (id,name) VALUES (?,?)")
+            .bind(fixture_id(user))
+            .bind(format!("Member {user}"))
+            .execute(&pool)
             .await
             .unwrap();
     }
-    sqlx::query("UPDATE users SET is_admin = 1 WHERE id = 1")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO admin_sessions VALUES ('model-session', 1, unixepoch() + 3600)")
+    sqlx::query("INSERT INTO admin_sessions (token, user_id, expires_at) VALUES ('model-session', x'00000000000000000000000000000001', unixepoch() + 3600)")
         .execute(&pool)
         .await
         .unwrap();
@@ -348,27 +360,25 @@ proptest! {
 
 #[tokio::test]
 async fn explicit_admin_choices_and_reordered_cancellation() {
-    use Action::{Add, Cancel, Move, Promote, Remove, Signup};
+    use Action::{Add, Cancel, Move, Remove, Signup};
 
     let actions = [
-        Add {
-            user: 1,
-            waitlist: true,
-        },
-        Add {
-            user: 2,
-            waitlist: true,
-        },
-        Move { user: 2, up: true },
-        Promote(1), // Select the second waiter while a player place is free.
-        Signup(3),  // Fill a free place without changing the explicit waitlist.
-        Signup(4),
+        Add(1),    // A free place: member 1 becomes a player.
+        Signup(3), // The player list is full.
+        Add(2),    // Member 2 joins the waitlist.
+        Add(4),
+        Move { user: 4, up: true },
+        Move { user: 4, up: true }, // Rejected: member 4 is first.
         Signup(5),
         Move { user: 5, up: true },
-        Cancel(3), // Promote the reordered first waiter.
-        Remove(1),
-        Cancel(4),
+        Cancel(3), // Promote the reordered first waiter, member 4.
         Remove(2),
+        Remove(1), // Promote member 5.
+        Signup(6),
+        Signup(7),
+        Signup(8),
+        Add(2),    // Rejected: both lists are full.
+        Add(6),    // Rejected: duplicate.
         Signup(5), // Duplicate signup.
         Cancel(5),
         Cancel(5), // Repeated cancellation.
