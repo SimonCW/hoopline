@@ -598,6 +598,12 @@ copybook! {
     release_help: "Games open on Sunday for the week starting eight days later. Already open games remain available.", "Am Sonntag werden die Spiele für die Woche freigegeben, die acht Tage später beginnt. Bereits freigegebene Spiele bleiben verfügbar.";
     sunday_release_time: "Sunday release time in Berlin", "Freigabezeit am Sonntag (Berliner Zeit)";
     save_release_time: "Save release time", "Freigabezeit speichern";
+    rename_member: "Rename a member", "Mitglied umbenennen";
+    rename_member_help: "Bookings stay with the member. Older history entries keep the old name. On a new device, the member must type the new name.", "Die Anmeldungen bleiben beim Mitglied. Ältere Verlaufseinträge behalten den alten Namen. Auf einem neuen Gerät muss das Mitglied den neuen Namen eingeben.";
+    rename_member_select: "Member", "Mitglied";
+    rename_member_new_name: "New name", "Neuer Name";
+    save_member_name: "Save name", "Namen speichern";
+    member_renamed: "The name is saved.", "Der Name ist gespeichert.";
     back_to_admin: "Back to admin games", "Zurück zu den Spielen im Admin-Bereich";
     reload_values: "Reload latest values", "Aktuelle Werte laden";
     edit_game_help: "Times use Europe/Berlin. This changes one game only.", "Alle Uhrzeiten sind Berliner Zeit. Du änderst nur dieses Spiel.";

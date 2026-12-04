@@ -47,6 +47,7 @@ problems! {
     SelectedMemberMissing: "selected user does not exist", "Dieses Mitglied gibt es nicht.";
     BadName: "Enter a name with 1 to 64 characters. Do not use invisible characters.", "Gib einen Namen mit 1 bis 64 Zeichen ein. Verwende keine unsichtbaren Zeichen.";
     DuplicateName: "This name already exists. Choose your name from the list.", "Diesen Namen gibt es bereits. Wähle deinen Namen aus der Liste.";
+    NameTaken: "Another member already has this name.", "Ein anderes Mitglied hat bereits diesen Namen.";
     ChooseMember: "Choose your name from the list. If it is missing, use Add a new member.", "Wähle deinen Namen aus der Liste. Wenn er fehlt, füge einen neuen Namen hinzu.";
     ExactNameRequired: "No member has this name. Type your name exactly as it is saved, or use Add a new member.", "Kein Mitglied hat diesen Namen. Gib deinen Namen genau so ein, wie er gespeichert ist, oder füge einen neuen Namen hinzu.";
     MemberMissing: "Member does not exist.", "Dieses Mitglied gibt es nicht.";

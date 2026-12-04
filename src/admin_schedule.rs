@@ -50,6 +50,8 @@ struct SchedulePage {
     release_revision: i64,
     next_release: String,
     generation_feedback: String,
+    members: Vec<UserIdentity>,
+    rename_feedback: &'static str,
 }
 
 #[derive(Deserialize)]
@@ -64,6 +66,12 @@ pub(crate) struct ScheduleForm {
     duration_minutes: Option<i64>,
     is_active: Option<String>,
     revision: Option<i64>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RenameForm {
+    user_id: Uuid,
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -185,6 +193,14 @@ async fn render(
         .map_err(|_| AppError::BadRequest(Problem::InvalidReleaseTime))?;
     let next_release = lang.locale.release_summary(next, monday);
     let generation_feedback = generation_feedback(lang.locale, report_query, &schedules);
+    let rename_feedback = if report_query.is_some_and(|query| {
+        url::form_urlencoded::parse(query.as_bytes())
+            .any(|(key, value)| key == "renamed" && value == "1")
+    }) {
+        lang.text.member_renamed
+    } else {
+        ""
+    };
     Ok(Html(
         SchedulePage {
             title: lang.text.recurring_schedule,
@@ -196,6 +212,8 @@ async fn render(
             release_revision: settings.try_get("revision")?,
             next_release,
             generation_feedback,
+            members: crate::db::list_users(pool).await?,
+            rename_feedback,
         }
         .render()?,
     ))
@@ -286,4 +304,28 @@ pub(crate) async fn release_time(
         return Err(AppError::StaleSlot);
     }
     Ok(identity_redirect(&headers, "/admin/schedule"))
+}
+
+/// Changes the display name of a member and returns to the schedule page.
+///
+/// HTMX and plain form posts both work. A plain post sends `?as=<id>`, which
+/// [`AdminIdentity`] checks together with the same-origin rule.
+pub(crate) async fn rename_member(
+    State(pool): State<SqlitePool>,
+    admin: AdminIdentity,
+    headers: HeaderMap,
+    Form(form): Form<RenameForm>,
+) -> Result<Response, AppError> {
+    crate::db::rename_member(
+        &pool,
+        admin.admin_id(),
+        form.user_id,
+        &form.name,
+        crate::clock::now(),
+    )
+    .await?;
+    Ok(identity_redirect(
+        &headers,
+        "/admin/schedule?renamed=1#member-rename",
+    ))
 }

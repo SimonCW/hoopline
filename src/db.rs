@@ -1317,6 +1317,59 @@ pub async fn list_users(pool: &SqlitePool) -> Result<Vec<UserIdentity>, sqlx::Er
         .collect()
 }
 
+/// Changes the display name of a member and logs the change.
+///
+/// Bookings, sessions, push devices and theme progress refer to the member ID,
+/// so they keep working. Earlier activity rows keep the old name. The member
+/// must type the new name to sign in on a new device.
+///
+/// # Errors
+///
+/// Returns [`Problem::BadName`] for an empty, too long or invisible-character
+/// name, [`Problem::MemberMissing`] for an unknown member, and
+/// [`Problem::NameTaken`] when another member has the name, ignoring the case
+/// of A–Z. Returns a database error when a query fails.
+pub(crate) async fn rename_member(
+    pool: &SqlitePool,
+    admin: AdminId,
+    member_id: Uuid,
+    new_name: &str,
+    now: DateTime<Utc>,
+) -> Result<(), AppError> {
+    let new_name = crate::validated_member_name(new_name)?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let old_name: String = sqlx::query_scalar("SELECT name FROM users WHERE id = ?")
+        .bind(member_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::BadRequest(Problem::MemberMissing))?;
+    if old_name == new_name {
+        return Ok(());
+    }
+    let taken: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM users WHERE name = ? COLLATE NOCASE AND id != ?)",
+    )
+    .bind(new_name)
+    .bind(member_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if taken {
+        return Err(AppError::BadRequest(Problem::NameTaken));
+    }
+    sqlx::query("UPDATE users SET name = ? WHERE id = ?")
+        .bind(new_name)
+        .bind(member_id)
+        .execute(&mut *tx)
+        .await?;
+    let details = crate::activity::MemberRenameDetails {
+        old_name,
+        new_name: new_name.to_owned(),
+    };
+    crate::activity::record_member_rename(&mut tx, admin.0, member_id, &details, now).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Finds a user by id.
 ///
 /// # Errors

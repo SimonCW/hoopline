@@ -3633,3 +3633,209 @@ async fn generation_report_in_the_url_shows_only_typed_values() {
     let page = schedule_after_redirect(&app, "/admin/schedule?created=99999999999").await;
     assert!(!page.contains("generation-result"), "{page}");
 }
+
+const RENAME_ADMIN: &str =
+    "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session";
+
+/// Builds an HTMX rename request from the member in `cookie`.
+fn rename_request(cookie: &str, displayed: Uuid, member: Uuid, name: &str) -> Request<Body> {
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("user_id", &member.to_string())
+        .append_pair("name", name)
+        .finish();
+    Request::post("/admin/members/rename")
+        .header(header::COOKIE, cookie)
+        .header("hx-request", "true")
+        .header("x-hoopline-user", displayed.to_string())
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+async fn member_name(pool: &sqlx::SqlitePool, id: Uuid) -> String {
+    sqlx::query_scalar("SELECT name FROM users WHERE id = ?")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn admin_renames_member_and_keeps_bookings() {
+    let pool = test_pool().await;
+    let app = app_with_pool(pool.clone());
+    let response = app
+        .clone()
+        .oneshot(rename_request(
+            RENAME_ADMIN,
+            player(1),
+            player(2),
+            "  Ben W  ",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["hx-redirect"],
+        "/admin/schedule?renamed=1#member-rename"
+    );
+    assert_eq!(member_name(&pool, player(2)).await, "Ben W");
+    let bookings: i64 = sqlx::query_scalar("SELECT count(*) FROM bookings WHERE user_id = ?")
+        .bind(player(2))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(bookings, 3);
+    let log = sqlx::query(
+        "SELECT actor_user_id, subject_user_id, subject_name, slot_id, details FROM activity_log
+         WHERE kind = 'admin.member_renamed'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(log.get::<Uuid, _>("actor_user_id"), player(1));
+    assert_eq!(log.get::<Uuid, _>("subject_user_id"), player(2));
+    assert_eq!(log.get::<String, _>("subject_name"), "Ben W");
+    assert_eq!(log.get::<Option<i64>, _>("slot_id"), None);
+    let details: serde_json::Value =
+        serde_json::from_str(&log.get::<String, _>("details")).unwrap();
+    assert_eq!(
+        details,
+        serde_json::json!({"old_name": "Ben", "new_name": "Ben W"})
+    );
+
+    // The roster reads the name through the member ID.
+    let page = app
+        .clone()
+        .oneshot(
+            Request::get("/slots")
+                .header(header::COOKIE, RENAME_ADMIN)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(response_body_string(page).await.contains("Ben W"));
+
+    // A change of case only is allowed for the same member.
+    let response = app
+        .clone()
+        .oneshot(rename_request(RENAME_ADMIN, player(1), player(2), "ben w"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(member_name(&pool, player(2)).await, "ben w");
+
+    let page = app
+        .oneshot(
+            Request::get("/admin/schedule?renamed=1")
+                .header(header::COOKIE, RENAME_ADMIN)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    let page = response_body_string(page).await;
+    assert!(page.contains("The name is saved."));
+    assert!(
+        page.contains(r#"<option value="00000000-0000-0000-0000-000000000002">ben w</option>"#)
+    );
+}
+
+#[tokio::test]
+async fn admin_rename_rejects_bad_names_and_members() {
+    let pool = test_pool().await;
+    let app = app_with_pool(pool.clone());
+    for (name, message) in [
+        ("CHRIS", "Another member already has this name."),
+        ("   ", "Enter a name with 1 to 64 characters."),
+        ("Ben\u{200B}", "Enter a name with 1 to 64 characters."),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(rename_request(RENAME_ADMIN, player(1), player(2), name))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{name}");
+        assert!(
+            response_body_string(response).await.contains(message),
+            "{name}"
+        );
+    }
+    let response = app
+        .clone()
+        .oneshot(rename_request(
+            RENAME_ADMIN,
+            player(1),
+            player(99),
+            "Nobody",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    // A member without an admin session cannot rename.
+    let response = app
+        .oneshot(rename_request(
+            "user_id=00000000-0000-0000-0000-000000000003",
+            player(3),
+            player(3),
+            "Chris W",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(member_name(&pool, player(2)).await, "Ben");
+    assert_eq!(member_name(&pool, player(3)).await, "Chris");
+    let renames: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM activity_log WHERE kind = 'admin.member_renamed'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(renames, 0);
+}
+
+#[tokio::test]
+async fn plain_rename_post_changes_sign_in_name() {
+    let pool = test_pool().await;
+    let app = app_with_pool(pool.clone());
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post("/admin/members/rename?as=00000000-0000-0000-0000-000000000001")
+                .header(header::COOKIE, RENAME_ADMIN)
+                .header("sec-fetch-site", "same-origin")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(
+                    "user_id=00000000-0000-0000-0000-000000000001&name=Alex+W",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        "/admin/schedule?renamed=1#member-rename"
+    );
+    assert_eq!(member_name(&pool, player(1)).await, "Alex W");
+
+    let select = |name: &str| {
+        Request::post("/users/select")
+            .header("sec-fetch-site", "same-origin")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(format!("member_name={name}")))
+            .unwrap()
+    };
+    let response = app.clone().oneshot(select("Alex")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let response = app.oneshot(select("alex+w")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(
+        response.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .starts_with("user_id=00000000-0000-0000-0000-000000000001;")
+    );
+}
