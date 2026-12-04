@@ -18,9 +18,9 @@ mod themes;
 use crate::{
     activity::BookingsChoice,
     db::{
-        CancelOutcome, MoveDirection, PromoteOutcome, SignupOutcome, admin_add_member,
-        admin_move_waiter, cancel_booking_checked, cancel_booking_for_slot, create_upcoming_slots,
-        find_slot, list_slots, list_users, promote_waitlist_checked,
+        CancelOutcome, MoveDirection, SignupOutcome, admin_add_member, admin_move_waiter,
+        cancel_booking_checked, cancel_booking_for_slot, create_upcoming_slots, find_slot,
+        list_slots, list_users,
     },
     i18n::Language,
     identity::{AdminIdentity, BookingIdentity, cookie_value, current_user_from_headers},
@@ -286,10 +286,6 @@ fn app_with_push_config(pool: SqlitePool, push_config: push::Config, brand: Bran
         .route(
             "/admin/slots/{slot_id}/remove/{user_id}",
             post(admin_remove_slot_user),
-        )
-        .route(
-            "/admin/slots/{slot_id}/promote/{user_id}",
-            post(admin_promote_waitlist_user),
         )
         .route("/admin/slots/generate", post(admin_schedule::generate))
         .route("/users", get(users_fragment))
@@ -650,53 +646,6 @@ async fn admin_remove_slot_user(
         .ok_or(AppError::BadRequest(Problem::SlotMissing))?;
     let template = SlotCardTemplate {
         feedback: lang.text.player_removed.into(),
-        lang,
-        slot,
-        current_user_id: Some(current_user.id()),
-        current_user_is_admin: true,
-        admin_mode: true,
-        users: list_users(&pool).await?,
-    };
-    Ok(Html(template.render()?).into_response())
-}
-
-async fn admin_promote_waitlist_user(
-    State(pool): State<SqlitePool>,
-    lang: Language,
-    Path((slot_id, user_id)): Path<(i64, Uuid)>,
-    current_user: AdminIdentity,
-    Form(form): Form<RevisionForm>,
-) -> Result<Response, AppError> {
-    match promote_waitlist_checked(
-        &pool,
-        current_user.admin_id(),
-        slot_id,
-        user_id,
-        Some(form.revision),
-    )
-    .await?
-    {
-        PromoteOutcome::Promoted => {}
-        PromoteOutcome::NotWaitlisted => {
-            return Err(AppError::BadRequest(Problem::TargetNotWaiting));
-        }
-        PromoteOutcome::PlayerListFull => {
-            return Err(AppError::BadRequest(Problem::PlayersFull));
-        }
-        PromoteOutcome::SlotNotFound => {
-            return Err(AppError::BadRequest(Problem::SlotMissing));
-        }
-        PromoteOutcome::Stale => return Err(AppError::StaleSlot),
-    }
-
-    if current_user.is_plain_form() {
-        return Ok(card_redirect(slot_id));
-    }
-    let slot = find_slot(&pool, slot_id)
-        .await?
-        .ok_or(AppError::BadRequest(Problem::SlotMissing))?;
-    let template = SlotCardTemplate {
-        feedback: lang.text.waitlist_promoted.into(),
         lang,
         slot,
         current_user_id: Some(current_user.id()),

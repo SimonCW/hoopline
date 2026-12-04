@@ -634,35 +634,6 @@ async fn admin_move_records_both_positions_after_the_swap() {
 }
 
 #[tokio::test]
-async fn admin_promotion_records_the_waitlist_snapshot() {
-    let pool = fixture().await;
-    db::signup_for_slot(&pool, 1, player(1)).await.unwrap();
-    db::signup_for_slot(&pool, 1, player(2)).await.unwrap();
-    sqlx::query("UPDATE slots SET max_players = 2")
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        db::promote_waitlist_checked(&pool, ADMIN_ID, 1, player(2), Some(2))
-            .await
-            .unwrap(),
-        db::PromoteOutcome::Promoted
-    );
-    let rows = logged(&pool).await;
-    assert_eq!(rows.len(), 3);
-    let (_, kind, actor, actor_name, subject, subject_name, details) = &rows[2];
-    assert_eq!(
-        (kind.as_str(), *actor, actor_name.as_str()),
-        ("admin.promoted", ADMIN, "Admin")
-    );
-    assert_eq!((*subject, subject_name.as_str()), (player(2), "Ben"));
-    assert_eq!((details.list, details.position), (BookingList::Waitlist, 1));
-    assert_eq!(details.booking_id, rows[1].6.booking_id);
-    assert_eq!(details.caused_by_activity_id, None);
-    assert_eq!(member_kinds(&pool).await, 2);
-}
-
-#[tokio::test]
 async fn rejected_admin_actions_do_not_create_activity() {
     let pool = fixture().await;
     // Both lists are full: one player and one waiter.
@@ -681,12 +652,6 @@ async fn rejected_admin_actions_do_not_create_activity() {
             .await
             .unwrap(),
         CancelOutcome::NotSignedUp
-    );
-    assert_eq!(
-        db::promote_waitlist_checked(&pool, ADMIN_ID, 1, player(1), None)
-            .await
-            .unwrap(),
-        db::PromoteOutcome::PlayerListFull
     );
     assert_eq!(count(&pool).await, 2);
 }
@@ -714,9 +679,6 @@ async fn activity_failure_rolls_back_admin_changes() {
     assert_trigger_failure(db::admin_add_member(&pool, ADMIN_ID, 1, ADMIN_ID.0, 0).await);
     assert_trigger_failure(
         db::admin_move_waiter(&pool, ADMIN_ID, 1, player(3), 0, db::MoveDirection::Up).await,
-    );
-    assert_trigger_failure(
-        db::promote_waitlist_checked(&pool, ADMIN_ID, 1, player(3), Some(0)).await,
     );
     assert_trigger_failure(
         db::cancel_booking_checked(&pool, ADMIN_ID, 1, player(1), Some(0)).await,
@@ -776,7 +738,7 @@ async fn progress(pool: &SqlitePool) -> Vec<(Uuid, i64)> {
 async fn theme_fixture(starts_at: &str) -> SqlitePool {
     let pool = fixture().await;
     sqlx::raw_sql(&format!(
-        "UPDATE slots SET datetime = '{starts_at}', max_players = 3, max_waitlist = 3;
+        "UPDATE slots SET datetime = '{starts_at}', max_players = 2, max_waitlist = 3;
          INSERT INTO bookings (slot_id, user_id, position, is_waitlist, created_at) VALUES
            (1, x'00000000000000000000000000000001', 1, 0, '2000-01-01T00:00:00Z'), (1, x'00000000000000000000000000000004', 2, 0, '2000-01-01T00:00:00Z'),
            (1, x'00000000000000000000000000000002', 1, 1, '2000-01-01T00:00:00Z'), (1, x'00000000000000000000000000000003', 2, 1, '2000-01-01T00:00:00Z');"
@@ -787,18 +749,26 @@ async fn theme_fixture(starts_at: &str) -> SqlitePool {
     pool
 }
 
-/// Removes player 1, which promotes waiter 2. Then promotes waiter 3 and adds member 1 again.
+/// Removes player 1, which promotes waiter 2. Then adds member 1 again and
+/// moves member 1 to the top of the waitlist.
 async fn admin_edits(pool: &SqlitePool) {
     db::cancel_booking_checked(pool, ADMIN_ID, 1, player(1), None)
-        .await
-        .unwrap();
-    db::promote_waitlist_checked(pool, ADMIN_ID, 1, player(3), None)
         .await
         .unwrap();
     let revision = db::find_slot(pool, 1).await.unwrap().unwrap().revision;
     db::admin_add_member(pool, ADMIN_ID, 1, player(1), revision)
         .await
         .unwrap();
+    db::admin_move_waiter(
+        pool,
+        ADMIN_ID,
+        1,
+        player(1),
+        revision + 1,
+        db::MoveDirection::Up,
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -817,7 +787,9 @@ async fn admin_changes_after_tip_off_keep_progress_of_the_started_roster() {
         .await
         .unwrap();
     assert_eq!(progress(&pool).await, expected);
-    assert_eq!(roster(&pool).await.0, vec![ADMIN, player(2), player(3)]);
+    let (players, waiters, _) = roster(&pool).await;
+    assert_eq!(players, vec![ADMIN, player(2)]);
+    assert_eq!(waiters, vec![player(1), player(3)]);
     let kinds: Vec<String> =
         sqlx::query_scalar("SELECT kind FROM activity_log WHERE kind LIKE 'admin.%' ORDER BY id")
             .fetch_all(&pool)
@@ -828,8 +800,8 @@ async fn admin_changes_after_tip_off_keep_progress_of_the_started_roster() {
         [
             "admin.removed",
             "admin.auto_promoted",
-            "admin.promoted",
-            "admin.added"
+            "admin.added",
+            "admin.moved"
         ]
     );
 }
@@ -843,10 +815,7 @@ async fn admin_changes_before_tip_off_count_like_the_final_roster() {
         .unwrap();
     // Admin promotions are not late member promotions, and the removal is not a
     // member cancellation. The final roster gets credit, as before this log existed.
-    assert_eq!(
-        progress(&pool).await,
-        [(player(2), 1), (player(3), 1), (ADMIN, 1)]
-    );
+    assert_eq!(progress(&pool).await, [(player(2), 1), (ADMIN, 1)]);
 }
 
 fn game_edit(revision: i64, datetime: &str, map_url: Option<&str>) -> db::GameEdit {

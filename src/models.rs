@@ -114,10 +114,6 @@ impl Slot {
             && (self.players.len() < self.max_players || self.waitlist.len() < self.max_waitlist)
     }
 
-    pub fn can_promote_from_waitlist(&self) -> bool {
-        self.players.len() < self.max_players
-    }
-
     /// Returns the user IDs on the player list, in roster order.
     pub fn player_ids(&self) -> Vec<Uuid> {
         self.players.iter().map(|entry| entry.user_id).collect()
@@ -265,10 +261,8 @@ mod tests {
         );
         assert_eq!(slot.booking_status(Some(player(3))), BookingStatus::Full);
         assert!(!slot.can_accept_signup());
-        assert!(!slot.can_promote_from_waitlist());
         slot.max_players = 2;
         assert!(slot.can_accept_signup());
-        assert!(slot.can_promote_from_waitlist());
         assert_eq!(
             slot.booking_status(Some(player(3))),
             BookingStatus::Open { spots_left: 1 }

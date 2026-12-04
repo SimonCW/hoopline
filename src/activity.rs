@@ -19,7 +19,6 @@ pub(crate) enum ActivityKind {
     AdminAdded,
     AdminRemoved,
     AdminMoved,
-    AdminPromoted,
     AdminAutoPromoted,
     AdminGameEdited,
 }
@@ -33,7 +32,6 @@ impl ActivityKind {
             Self::AdminAdded => "admin.added",
             Self::AdminRemoved => "admin.removed",
             Self::AdminMoved => "admin.moved",
-            Self::AdminPromoted => "admin.promoted",
             Self::AdminAutoPromoted => "admin.auto_promoted",
             Self::AdminGameEdited => "admin.game_edited",
         }

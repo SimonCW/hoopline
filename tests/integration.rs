@@ -1017,37 +1017,30 @@ async fn admin_can_append_members_and_reorder_waitlist_with_revision_checks() {
 }
 
 #[tokio::test]
-async fn stale_admin_remove_and_promote_leave_bookings_unchanged() {
+async fn stale_admin_remove_leaves_bookings_unchanged() {
     let pool = test_pool().await;
     insert_waitlist_booking(&pool, 1, 7, 1).await;
     assert_eq!(
         db::signup_for_slot(&pool, 1, player(8)).await.unwrap(),
         db::SignupOutcome::AddedPlayer
     );
-    let app = app_with_pool(pool.clone());
-    for uri in [
-        "/admin/slots/1/remove/00000000-0000-0000-0000-000000000002",
-        "/admin/slots/1/promote/00000000-0000-0000-0000-000000000007",
-    ] {
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(uri)
-                    .header(
-                        header::COOKIE,
-                        "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
-                    )
-                    .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
-                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                    .body(Body::from("revision=0"))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::CONFLICT);
-    }
+    let response = app_with_pool(pool.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/admin/slots/1/remove/00000000-0000-0000-0000-000000000002")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+                )
+                .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from("revision=0"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
     assert!(slot.player_ids().contains(&player(2)));
     assert_eq!(slot.waitlist_ids(), vec![player(7)]);
@@ -1089,23 +1082,10 @@ async fn admin_roster_actions_work_after_a_game_starts() {
             "/admin/slots/1/move/00000000-0000-0000-0000-000000000008",
             "revision=2&direction=up",
         ),
-    ] {
-        let response = app.clone().oneshot(post(uri, body)).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK, "{uri}");
-    }
-    // One more place lets the admin promote a waiter who is not first.
-    sqlx::query("UPDATE slots SET max_players = 7 WHERE id = 1")
-        .execute(&pool)
-        .await
-        .unwrap();
-    for (uri, body) in [
-        (
-            "/admin/slots/1/promote/00000000-0000-0000-0000-000000000007",
-            "revision=3",
-        ),
+        // The removal promotes member 8, the first waiter after the move.
         (
             "/admin/slots/1/remove/00000000-0000-0000-0000-000000000002",
-            "revision=4",
+            "revision=3",
         ),
     ] {
         let response = app.clone().oneshot(post(uri, body)).await.unwrap();
@@ -1114,9 +1094,8 @@ async fn admin_roster_actions_work_after_a_game_starts() {
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
     assert!(!slot.player_ids().contains(&player(2)));
     assert!(slot.player_ids().contains(&player(8)));
-    assert!(slot.player_ids().contains(&player(7)));
-    assert_eq!(slot.waitlist_ids(), Vec::<Uuid>::new());
-    assert_eq!(slot.revision, 5);
+    assert_eq!(slot.waitlist_ids(), vec![player(7)]);
+    assert_eq!(slot.revision, 4);
 }
 
 /// Posts an admin add for game 1 with HTMX and the given language.
@@ -2332,59 +2311,6 @@ async fn post_admin_remove_triggers_waitlist_promotion() {
 }
 
 #[tokio::test]
-async fn post_admin_promote_moves_target_from_waitlist_to_players() {
-    let pool = test_pool().await;
-    sqlx::query("UPDATE slots SET max_players = ? WHERE id = ?")
-        .bind(6_i64)
-        .bind(3_i64)
-        .execute(&pool)
-        .await
-        .unwrap();
-    insert_waitlist_booking(&pool, 3, 4, 1).await;
-    insert_waitlist_booking(&pool, 3, 5, 2).await;
-    let app = app_with_pool(pool.clone());
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/admin/slots/3/promote/00000000-0000-0000-0000-000000000004")
-                .header(
-                    header::COOKIE,
-                    "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
-                )
-                .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
-                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from("revision=0"))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(response.status(), StatusCode::OK);
-
-    let promoted =
-        sqlx::query("SELECT is_waitlist, position FROM bookings WHERE slot_id = ? AND user_id = ?")
-            .bind(3_i64)
-            .bind(player(4))
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(promoted.get::<i64, _>("is_waitlist"), 0);
-    assert_eq!(promoted.get::<i64, _>("position"), 6);
-
-    let shifted =
-        sqlx::query("SELECT is_waitlist, position FROM bookings WHERE slot_id = ? AND user_id = ?")
-            .bind(3_i64)
-            .bind(player(5))
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(shifted.get::<i64, _>("is_waitlist"), 1);
-    assert_eq!(shifted.get::<i64, _>("position"), 1);
-}
-
-#[tokio::test]
 async fn post_admin_generate_slots_rejects_non_admin() {
     let pool = test_pool().await;
     let app = app_with_pool(pool);
@@ -3177,7 +3103,7 @@ async fn stale_displayed_identity_cannot_change_bookings_or_generate_slots() {
             "00000000-0000-0000-0000-000000000002",
         ),
         (
-            "/admin/slots/3/promote/00000000-0000-0000-0000-000000000004",
+            "/admin/slots/3/move/00000000-0000-0000-0000-000000000004",
             "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
             "00000000-0000-0000-0000-000000000002",
         ),
@@ -3238,7 +3164,7 @@ async fn missing_or_invalid_displayed_identity_cannot_modify_bookings() {
                 "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
             ),
             (
-                "/admin/slots/3/promote/00000000-0000-0000-0000-000000000004",
+                "/admin/slots/3/move/00000000-0000-0000-0000-000000000004",
                 "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
             ),
             (
@@ -3452,11 +3378,6 @@ async fn cross_site_plain_posts_are_rejected_without_changes() {
                 "/admin/slots/3/move/00000000-0000-0000-0000-000000000004?as=00000000-0000-0000-0000-000000000001",
                 admin,
                 "revision=1&direction=down",
-            ),
-            (
-                "/admin/slots/3/promote/00000000-0000-0000-0000-000000000004?as=00000000-0000-0000-0000-000000000001",
-                admin,
-                "revision=1",
             ),
             (
                 "/admin/slots/generate?as=00000000-0000-0000-0000-000000000001",
