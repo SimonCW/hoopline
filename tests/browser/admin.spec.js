@@ -165,6 +165,47 @@ test('admin can edit a game and the recurring release setting', async ({ page, c
   expect(accessibility.violations).toEqual([]);
 });
 
+test('admin renames and deletes a member from the member pages', async ({ page, context, baseURL }) => {
+  const [first, second] = await createMembers(page, 2);
+  await context.addCookies([{ name: 'user_id', value: '00000000-0000-0000-0000-000000000001', url: baseURL }]);
+  await enterAdmin(page);
+  await page.getByRole('link', { name: 'Manage members' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Members' })).toBeVisible();
+  await page.getByRole('link', { name: first, exact: true }).click();
+  await expect(page.getByRole('heading', { level: 1, name: first })).toBeVisible();
+
+  // A taken name shows the error inside the form and keeps the input.
+  const name = page.getByLabel('New name');
+  await expect(name).toHaveValue(first);
+  await name.fill(second.toUpperCase());
+  await page.getByRole('button', { name: 'Save name' }).click();
+  const error = page.getByRole('alert').filter({ hasText: 'Another member already has this name.' });
+  await expect(error).toBeFocused();
+  await expect(name).toHaveValue(second.toUpperCase());
+
+  const renamed = `${first} renamed`;
+  await name.fill(renamed);
+  await page.getByRole('button', { name: 'Save name' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: renamed })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: 'The name is saved.' })).toBeFocused();
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+
+  // "Keep member" returns without a change.
+  await page.getByRole('link', { name: `Delete ${renamed}` }).click();
+  await expect(page.getByRole('heading', { level: 1, name: `Delete ${renamed}?` })).toBeVisible();
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  await page.getByRole('link', { name: 'Keep member' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: renamed })).toBeVisible();
+
+  await page.getByRole('link', { name: `Delete ${renamed}` }).click();
+  await page.getByRole('button', { name: `Delete ${renamed}` }).click();
+  await expect(page).toHaveURL(/\/admin\/members\?deleted=1$/);
+  await expect(page.getByRole('status').filter({ hasText: 'The member is deleted.' })).toBeFocused();
+  await expect(page.getByRole('link', { name: renamed, exact: true })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: second, exact: true })).toBeVisible();
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+});
+
 test('admin generates open games from the schedule page', async ({ page, context, baseURL }) => {
   await context.addCookies([{ name: 'user_id', value: '00000000-0000-0000-0000-000000000001', url: baseURL }]);
   await enterAdmin(page);

@@ -296,6 +296,20 @@ impl Locale {
         }
     }
 
+    pub(crate) fn delete_member_named(self, name: &str) -> String {
+        match self {
+            Self::En => format!("Delete {name}"),
+            Self::De => format!("{name} löschen"),
+        }
+    }
+
+    pub(crate) fn delete_member_question(self, name: &str) -> String {
+        match self {
+            Self::En => format!("Delete {name}?"),
+            Self::De => format!("{name} löschen?"),
+        }
+    }
+
     pub(crate) fn save_schedule(self, venue: &str) -> String {
         match self {
             Self::En => format!("Save {venue}"),
@@ -598,16 +612,22 @@ copybook! {
     release_help: "Games open on Sunday for the week starting eight days later. Already open games remain available.", "Am Sonntag werden die Spiele für die Woche freigegeben, die acht Tage später beginnt. Bereits freigegebene Spiele bleiben verfügbar.";
     sunday_release_time: "Sunday release time in Berlin", "Freigabezeit am Sonntag (Berliner Zeit)";
     save_release_time: "Save release time", "Freigabezeit speichern";
-    rename_member: "Rename a member", "Mitglied umbenennen";
-    rename_member_help: "Bookings stay with the member. Older history entries keep the old name. On a new device, the member must type the new name.", "Die Anmeldungen bleiben beim Mitglied. Ältere Verlaufseinträge behalten den alten Namen. Auf einem neuen Gerät muss das Mitglied den neuen Namen eingeben.";
-    rename_member_select: "Member", "Mitglied";
-    rename_member_new_name: "New name", "Neuer Name";
+    manage_members: "Manage members", "Mitglieder verwalten";
+    members_title: "Members", "Mitglieder";
+    members_help: "Choose a member to change the name or to delete the member.", "Wähle ein Mitglied, um den Namen zu ändern oder das Mitglied zu löschen.";
+    you_marker: "(you)", "(du)";
+    back_to_members: "Back to members", "Zurück zu den Mitgliedern";
+    change_name: "Change name", "Namen ändern";
+    change_name_help: "Bookings stay with the member. Tell the member the new name. They need it to sign in on a new device.", "Die Anmeldungen bleiben beim Mitglied. Sag dem Mitglied den neuen Namen. Es braucht ihn für die Anmeldung auf einem neuen Gerät.";
+    new_name: "New name", "Neuer Name";
     save_member_name: "Save name", "Namen speichern";
     member_renamed: "The name is saved.", "Der Name ist gespeichert.";
-    delete_member: "Delete a member", "Mitglied löschen";
-    delete_member_help: "Use this when someone no longer plays. This deletes the member and all of their bookings. The first person on each waitlist moves up. History entries keep the name. You cannot undo this.", "Verwende das, wenn jemand nicht mehr spielt. Das löscht das Mitglied und alle Anmeldungen. Die erste Person auf jeder Warteliste rückt nach. Verlaufseinträge behalten den Namen. Du kannst das nicht rückgängig machen.";
-    delete_member_confirm: "Type the name of the member to confirm", "Gib zur Bestätigung den Namen des Mitglieds ein";
-    delete_member_button: "Delete member", "Mitglied löschen";
+    upcoming_bookings: "Bookings for upcoming games:", "Anmeldungen für kommende Spiele:";
+    delete_member: "Delete member", "Mitglied löschen";
+    delete_member_help: "Use this when someone no longer plays.", "Verwende das, wenn jemand nicht mehr spielt.";
+    delete_self_blocked: "You cannot delete yourself.", "Du kannst dich nicht selbst löschen.";
+    delete_member_consequences: "This deletes the member and all of their bookings. The first person on each waitlist moves up. You cannot undo this.", "Das löscht das Mitglied und alle seine Anmeldungen. Die erste Person auf jeder Warteliste rückt nach. Du kannst das nicht rückgängig machen.";
+    keep_member: "Keep member", "Mitglied behalten";
     member_deleted: "The member is deleted.", "Das Mitglied ist gelöscht.";
     back_to_admin: "Back to admin games", "Zurück zu den Spielen im Admin-Bereich";
     reload_values: "Reload latest values", "Aktuelle Werte laden";

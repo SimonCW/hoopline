@@ -1,4 +1,5 @@
 mod activity;
+mod admin_members;
 mod admin_schedule;
 mod assets;
 mod backup;
@@ -279,8 +280,16 @@ fn app_with_push_config(pool: SqlitePool, push_config: push::Config, brand: Bran
         )
         .route("/admin/schedule/{id}", post(admin_schedule::update))
         .route("/admin/release-time", post(admin_schedule::release_time))
-        .route("/admin/members/rename", post(admin_schedule::rename_member))
-        .route("/admin/members/delete", post(admin_schedule::delete_member))
+        .route("/admin/members", get(admin_members::list))
+        .route("/admin/members/{member_id}", get(admin_members::show))
+        .route(
+            "/admin/members/{member_id}/rename",
+            post(admin_members::rename),
+        )
+        .route(
+            "/admin/members/{member_id}/delete",
+            get(admin_members::confirm_delete).post(admin_members::delete),
+        )
         .route(
             "/admin/slots/{slot_id}/move/{user_id}",
             post(admin_move_slot_user),

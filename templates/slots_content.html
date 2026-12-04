@@ -8,7 +8,10 @@
         <p class="admin-mode-label">{{ lang.text.admin_mode }}</p>
         <form action="/admin/logout" method="post"><button class="btn btn-small" type="submit">{{ lang.text.leave_admin }}</button></form>
     </div>
-    <a class="btn btn-secondary" href="/admin/schedule">{{ lang.text.edit_schedule }}</a>
+    <div class="admin-links">
+        <a class="btn btn-secondary" href="/admin/schedule">{{ lang.text.edit_schedule }}</a>
+        <a class="btn btn-secondary" href="/admin/members">{{ lang.text.manage_members }}</a>
+    </div>
     {% endif %}
     {% if weeks.is_empty() %}
     <div class="card empty-state"><h2>{{ lang.text.no_games }}</h2><p>{{ lang.text.no_games_help }}</p></div>

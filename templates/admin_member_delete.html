@@ -1,0 +1,12 @@
+{% extends "member_layout.html" %}
+{% block content %}
+<section class="card cancel-confirm" aria-labelledby="delete-title">
+    <h1 id="delete-title" class="member-name">{{ lang.locale.delete_member_question(member.name) }}</h1>
+    <p>{{ lang.text.delete_member_consequences }}</p>
+    <p>{{ lang.text.upcoming_bookings }} {{ upcoming }}</p>
+    <form class="cancel-actions" action="/admin/members/{{ member.id }}/delete?as={{ user_id }}" method="post">
+        <button type="submit" class="btn btn-danger">{{ lang.locale.delete_member_named(member.name) }}</button>
+        <a class="btn btn-secondary" href="/admin/members/{{ member.id }}">{{ lang.text.keep_member }}</a>
+    </form>
+</section>
+{% endblock %}

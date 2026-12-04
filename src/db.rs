@@ -1054,12 +1054,27 @@ async fn remove_booking(
         }
     };
     let cancellation_id = record_booking_at(tx, activity, now).await?;
+    delete_booking_row(tx, booking_id, slot_id, is_waitlist, booking_position).await?;
 
+    if is_waitlist == 0 {
+        promote_first_waiter(tx, slot_id, actor, cancellation_id, now).await?;
+    }
+    increment_slot_revision(tx, slot_id).await?;
+    Ok(true)
+}
+
+/// Deletes one booking and closes the gap in its list.
+async fn delete_booking_row(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    booking_id: i64,
+    slot_id: i64,
+    is_waitlist: i64,
+    position: i64,
+) -> Result<(), sqlx::Error> {
     sqlx::query("DELETE FROM bookings WHERE id = ?")
         .bind(booking_id)
         .execute(&mut **tx)
         .await?;
-
     sqlx::query(
         "UPDATE bookings
          SET position = position - 1
@@ -1067,15 +1082,10 @@ async fn remove_booking(
     )
     .bind(slot_id)
     .bind(is_waitlist)
-    .bind(booking_position)
+    .bind(position)
     .execute(&mut **tx)
     .await?;
-
-    if is_waitlist == 0 {
-        promote_first_waiter(tx, slot_id, actor, cancellation_id, now).await?;
-    }
-    increment_slot_revision(tx, slot_id).await?;
-    Ok(true)
+    Ok(())
 }
 
 async fn promote_first_waiter(
@@ -1343,7 +1353,8 @@ pub async fn list_users(pool: &SqlitePool) -> Result<Vec<UserIdentity>, sqlx::Er
 /// Returns [`Problem::BadName`] for an empty, too long or invisible-character
 /// name, [`Problem::MemberMissing`] for an unknown member, and
 /// [`Problem::NameTaken`] when another member has the name, ignoring the case
-/// of A–Z. Returns a database error when a query fails.
+/// of A–Z. Returns [`Problem::AdminRequired`] when the admin was deleted
+/// meanwhile. Returns a database error when a query fails.
 pub(crate) async fn rename_member(
     pool: &SqlitePool,
     admin: AdminId,
@@ -1353,6 +1364,7 @@ pub(crate) async fn rename_member(
 ) -> Result<(), AppError> {
     let new_name = crate::validated_member_name(new_name)?;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    ensure_admin_exists(&mut tx, admin).await?;
     let old_name: String = sqlx::query_scalar("SELECT name FROM users WHERE id = ?")
         .bind(member_id)
         .fetch_optional(&mut *tx)
@@ -1389,35 +1401,32 @@ pub(crate) async fn rename_member(
 ///
 /// Bookings for games that have not started are removed like an admin
 /// removal: each is logged and the first waiter moves up and gets a push
-/// message. Bookings for started games are deleted after theme progress for
-/// those games is saved, so other members keep their counts. History rows
-/// keep the name but lose the link to the member. Sessions, theme progress
-/// and push jobs are deleted; push devices are unlinked.
+/// message. Theme progress for started games is saved first, so other members
+/// keep their counts. If that saves a milestone for the deleted member, the
+/// award row stays in the history, because the member earned it. Bookings for
+/// started games are then deleted without a promotion, and their lists close
+/// up. History rows keep the name but lose the link to the member. Sessions,
+/// theme progress, push devices and push jobs are deleted.
 ///
 /// # Errors
 ///
 /// Returns [`Problem::CannotDeleteSelf`] when the admin selects themself,
-/// [`Problem::MemberMissing`] for an unknown member, and
-/// [`Problem::DeleteNameMismatch`] when `typed_name` does not match the saved
-/// name exactly after trimming. Returns a database error when a query fails.
+/// [`Problem::AdminRequired`] when the admin was deleted meanwhile, and
+/// [`Problem::MemberMissing`] for an unknown member. Returns a database error
+/// when a query fails.
 pub(crate) async fn delete_member(
     pool: &SqlitePool,
     admin: AdminId,
     member_id: Uuid,
-    typed_name: &str,
     now: DateTime<Utc>,
 ) -> Result<(), AppError> {
     if admin.0 == member_id {
         return Err(AppError::BadRequest(Problem::CannotDeleteSelf));
     }
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let name: String = sqlx::query_scalar("SELECT name FROM users WHERE id = ?")
-        .bind(member_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(AppError::BadRequest(Problem::MemberMissing))?;
-    if typed_name.trim() != name {
-        return Err(AppError::BadRequest(Problem::DeleteNameMismatch));
+    ensure_admin_exists(&mut tx, admin).await?;
+    if !member_exists(&mut tx, member_id).await? {
+        return Err(AppError::BadRequest(Problem::MemberMissing));
     }
     crate::themes::settle_all_due(&mut tx, now).await?;
 
@@ -1434,29 +1443,73 @@ pub(crate) async fn delete_member(
     for &slot_id in &upcoming {
         remove_booking(&mut tx, slot_id, member_id, Actor::Admin(admin), now).await?;
     }
-    let started: Vec<i64> = sqlx::query_scalar("SELECT slot_id FROM bookings WHERE user_id = ?")
-        .bind(member_id)
-        .fetch_all(&mut *tx)
-        .await?;
+    let started: Vec<(i64, i64, i64, i64)> =
+        sqlx::query_as("SELECT id, slot_id, is_waitlist, position FROM bookings WHERE user_id = ?")
+            .bind(member_id)
+            .fetch_all(&mut *tx)
+            .await?;
 
     let details = crate::activity::MemberDeleteDetails {
         upcoming_bookings_removed: upcoming.len(),
         past_bookings_deleted: started.len(),
     };
     crate::activity::record_member_delete(&mut tx, admin.0, member_id, &details, now).await?;
-    sqlx::query("DELETE FROM bookings WHERE user_id = ?")
+    for &(booking_id, slot_id, is_waitlist, position) in &started {
+        delete_booking_row(&mut tx, booking_id, slot_id, is_waitlist, position).await?;
+        increment_slot_revision(&mut tx, slot_id).await?;
+    }
+    sqlx::query("DELETE FROM push_devices WHERE user_id = ?")
         .bind(member_id)
         .execute(&mut *tx)
         .await?;
-    for &slot_id in &started {
-        increment_slot_revision(&mut tx, slot_id).await?;
-    }
     sqlx::query("DELETE FROM users WHERE id = ?")
         .bind(member_id)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// Returns `AdminRequired` when another admin deleted this admin after the session check.
+async fn ensure_admin_exists(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    admin: AdminId,
+) -> Result<(), AppError> {
+    if member_exists(tx, admin.0).await? {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden(Problem::AdminRequired))
+    }
+}
+
+async fn member_exists(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    member_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id = ?)")
+        .bind(member_id)
+        .fetch_one(&mut **tx)
+        .await
+}
+
+/// Counts the member's bookings for games that have not started.
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub(crate) async fn upcoming_booking_count(
+    pool: &SqlitePool,
+    member_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM bookings b JOIN slots s ON s.id = b.slot_id
+         WHERE b.user_id = ? AND julianday(s.datetime) > julianday(?)",
+    )
+    .bind(member_id)
+    .bind(now.to_rfc3339_opts(SecondsFormat::Micros, true))
+    .fetch_one(pool)
+    .await
 }
 
 /// Finds a user by id.
@@ -1542,6 +1595,39 @@ mod tests {
     use sqlx::Row;
 
     use super::{create_upcoming_slots, init_pool, seed_preview_roster};
+
+    #[tokio::test]
+    async fn member_changes_refuse_an_admin_who_was_deleted() {
+        let pool = init_pool("sqlite::memory:").await.unwrap();
+        let member = Uuid::from_u128(2);
+        sqlx::query("INSERT INTO users (id, name) VALUES (?, 'Ben')")
+            .bind(member)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let gone = super::AdminId(Uuid::from_u128(1));
+        let now = Utc::now();
+        let forbidden = |result: Result<(), crate::error::AppError>| {
+            matches!(
+                result,
+                Err(crate::error::AppError::Forbidden(
+                    crate::error::Problem::AdminRequired
+                ))
+            )
+        };
+        assert!(forbidden(
+            super::rename_member(&pool, gone, member, "Ben W", now).await
+        ));
+        assert!(forbidden(
+            super::delete_member(&pool, gone, member, now).await
+        ));
+        let name: String = sqlx::query_scalar("SELECT name FROM users WHERE id = ?")
+            .bind(member)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(name, "Ben");
+    }
     use uuid::Uuid;
 
     fn player(n: u128) -> Uuid {

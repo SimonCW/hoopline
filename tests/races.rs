@@ -190,18 +190,16 @@ async fn member_delete_racing_signup_keeps_one_consistent_roster() {
         let cookie = server.admin_cookie().await;
         let delete = server
             .client
-            .post(format!("{}/admin/members/delete", server.address))
+            .post(format!(
+                "{}/admin/members/00000000-0000-0000-0000-000000000002/delete?as=00000000-0000-0000-0000-000000000001",
+                server.address
+            ))
             .header(header::COOKIE, &cookie)
-            .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
-            .header("hx-request", "true")
-            .form(&[
-                ("user_id", "00000000-0000-0000-0000-000000000002"),
-                ("confirm_name", "Player"),
-            ]);
+            .header("sec-fetch-site", "same-origin");
         // In both orders, member 3 moves up and member 5 waits behind member 4.
         assert_eq!(
             race(delete, server.post("/slots/1/signup", 5)).await,
-            (StatusCode::OK, StatusCode::OK)
+            (StatusCode::SEE_OTHER, StatusCode::OK)
         );
         assert_eq!(
             server.roster().await,

@@ -125,6 +125,10 @@ pub(crate) async fn settle_before_roster_edit(
 }
 
 /// Save every started roster before an admin deletes bookings across games.
+///
+/// # Errors
+///
+/// Returns an error when a query fails.
 pub(crate) async fn settle_all_due(
     tx: &mut Transaction<'_, Sqlite>,
     now: DateTime<Utc>,

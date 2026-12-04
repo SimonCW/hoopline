@@ -251,6 +251,10 @@ pub(crate) struct MemberDeleteDetails {
 /// Records one `admin.member_renamed` row after the member row has its new name.
 ///
 /// The row has no game. Older rows keep the name that the member had then.
+///
+/// # Errors
+///
+/// Returns an error when the admin or the member does not exist, or a query fails.
 pub(crate) async fn record_member_rename(
     tx: &mut Transaction<'_, Sqlite>,
     admin_user_id: Uuid,
@@ -274,6 +278,10 @@ pub(crate) async fn record_member_rename(
 /// Records one `admin.member_deleted` row. Call it before the member row is deleted.
 ///
 /// The delete sets `subject_user_id` to `NULL`; `subject_name` keeps the name.
+///
+/// # Errors
+///
+/// Returns an error when the admin or the member does not exist, or a query fails.
 pub(crate) async fn record_member_delete(
     tx: &mut Transaction<'_, Sqlite>,
     admin_user_id: Uuid,

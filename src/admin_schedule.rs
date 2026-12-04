@@ -50,33 +50,6 @@ struct SchedulePage {
     release_revision: i64,
     next_release: String,
     generation_feedback: String,
-    members: Vec<UserIdentity>,
-    member_feedback: MemberFeedback,
-}
-
-/// The confirmation that the schedule page shows after a member change.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum MemberFeedback {
-    None,
-    Renamed,
-    Deleted,
-}
-
-impl MemberFeedback {
-    /// Reads `renamed=1` or `deleted=1` from the redirect query.
-    fn from_query(query: Option<&str>) -> Self {
-        let Some(query) = query else {
-            return Self::None;
-        };
-        for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
-            match (key.as_ref(), value.as_ref()) {
-                ("renamed", "1") => return Self::Renamed,
-                ("deleted", "1") => return Self::Deleted,
-                _ => {}
-            }
-        }
-        Self::None
-    }
 }
 
 #[derive(Deserialize)]
@@ -91,18 +64,6 @@ pub(crate) struct ScheduleForm {
     duration_minutes: Option<i64>,
     is_active: Option<String>,
     revision: Option<i64>,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct RenameForm {
-    user_id: Uuid,
-    name: String,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct DeleteForm {
-    user_id: Uuid,
-    confirm_name: String,
 }
 
 #[derive(Deserialize)]
@@ -235,8 +196,6 @@ async fn render(
             release_revision: settings.try_get("revision")?,
             next_release,
             generation_feedback,
-            members: crate::db::list_users(pool).await?,
-            member_feedback: MemberFeedback::from_query(report_query),
         }
         .render()?,
     ))
@@ -327,51 +286,4 @@ pub(crate) async fn release_time(
         return Err(AppError::StaleSlot);
     }
     Ok(identity_redirect(&headers, "/admin/schedule"))
-}
-
-/// Changes the display name of a member and returns to the schedule page.
-///
-/// HTMX and plain form posts both work. A plain post sends `?as=<id>`, which
-/// [`AdminIdentity`] checks together with the same-origin rule.
-pub(crate) async fn rename_member(
-    State(pool): State<SqlitePool>,
-    admin: AdminIdentity,
-    headers: HeaderMap,
-    Form(form): Form<RenameForm>,
-) -> Result<Response, AppError> {
-    crate::db::rename_member(
-        &pool,
-        admin.admin_id(),
-        form.user_id,
-        &form.name,
-        crate::clock::now(),
-    )
-    .await?;
-    Ok(identity_redirect(
-        &headers,
-        "/admin/schedule?renamed=1#member-rename",
-    ))
-}
-
-/// Deletes a member after the admin types the name, and returns to the schedule page.
-///
-/// HTMX and plain form posts both work. See [`crate::db::delete_member`].
-pub(crate) async fn delete_member(
-    State(pool): State<SqlitePool>,
-    admin: AdminIdentity,
-    headers: HeaderMap,
-    Form(form): Form<DeleteForm>,
-) -> Result<Response, AppError> {
-    crate::db::delete_member(
-        &pool,
-        admin.admin_id(),
-        form.user_id,
-        &form.confirm_name,
-        crate::clock::now(),
-    )
-    .await?;
-    Ok(identity_redirect(
-        &headers,
-        "/admin/schedule?deleted=1#member-delete",
-    ))
 }

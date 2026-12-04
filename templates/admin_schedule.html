@@ -50,26 +50,6 @@
         <button class="btn btn-secondary" type="submit">{{ lang.text.generate_games }}</button>
         {% if !generation_feedback.is_empty() %}<p id="generation-result" role="status" tabindex="-1">{{ generation_feedback }}</p>{% endif %}
     </form>
-    <form id="member-rename" class="card identity-form" action="/admin/members/rename?as={{ user_id }}" method="post" hx-post="/admin/members/rename" hx-swap="none" hx-sync="body:drop" hx-headers='{"X-Hoopline-User":"{{ user_id }}"}'>
-        <h2>{{ lang.text.rename_member }}</h2>
-        <p>{{ lang.text.rename_member_help }}</p>
-        <label for="rename-member">{{ lang.text.rename_member_select }}</label><select id="rename-member" name="user_id" required>
-            {% for member in members %}<option value="{{ member.id }}">{{ member.name }}</option>{% endfor %}
-        </select>
-        <label for="rename-name">{{ lang.text.rename_member_new_name }}</label><input id="rename-name" name="name" maxlength="64" autocomplete="off" required>
-        <button class="btn btn-primary" type="submit">{{ lang.text.save_member_name }}</button>
-        {% if member_feedback == MemberFeedback::Renamed %}<p role="status" tabindex="-1">{{ lang.text.member_renamed }}</p>{% endif %}
-    </form>
-    <form id="member-delete" class="card identity-form" action="/admin/members/delete?as={{ user_id }}" method="post" hx-post="/admin/members/delete" hx-swap="none" hx-sync="body:drop" hx-headers='{"X-Hoopline-User":"{{ user_id }}"}'>
-        <h2>{{ lang.text.delete_member }}</h2>
-        <p>{{ lang.text.delete_member_help }}</p>
-        <label for="delete-member">{{ lang.text.rename_member_select }}</label><select id="delete-member" name="user_id" required>
-            {% for member in members %}{% if member.id != user_id %}<option value="{{ member.id }}">{{ member.name }}</option>{% endif %}{% endfor %}
-        </select>
-        <label for="delete-confirm">{{ lang.text.delete_member_confirm }}</label><input id="delete-confirm" name="confirm_name" maxlength="64" autocomplete="off" required>
-        <button class="btn btn-secondary" type="submit">{{ lang.text.delete_member_button }}</button>
-        {% if member_feedback == MemberFeedback::Deleted %}<p role="status" tabindex="-1">{{ lang.text.member_deleted }}</p>{% endif %}
-    </form>
     <a href="/slots">{{ lang.text.back_to_admin }}</a> · <a href="/admin/schedule">{{ lang.text.reload_values }}</a>
 </section>
 {% endblock %}
