@@ -455,9 +455,16 @@ fn page_path(value: &str) -> Option<&str> {
         .strip_prefix("/slots/")
         .and_then(|id| id.strip_suffix("/cancel"))
         .is_some_and(|id| id.parse::<i64>().is_ok());
-    (matches!(path, "/" | "/slots" | "/admin/login" | "/admin/schedule")
-        || is_game_editor
-        || is_cancel_page)
+    let is_member_page = path
+        .strip_prefix("/admin/members/")
+        .map(|rest| rest.strip_suffix("/delete").unwrap_or(rest))
+        .is_some_and(|id| id.parse::<uuid::Uuid>().is_ok());
+    (matches!(
+        path,
+        "/" | "/slots" | "/admin/login" | "/admin/schedule" | "/admin/members"
+    ) || is_game_editor
+        || is_cancel_page
+        || is_member_page)
         .then_some(value)
 }
 

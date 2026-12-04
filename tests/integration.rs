@@ -107,6 +107,20 @@ async fn language_form_redirects_only_to_safe_app_pages() {
         ("/slots?page=2", "/slots?page=2"),
         ("/slots?page=2#slot-23", "/slots?page=2#slot-23"),
         ("/admin/slots/1/edit", "/admin/slots/1/edit"),
+        ("/admin/members", "/admin/members"),
+        (
+            "/admin/members/00000000-0000-0000-0000-000000000002",
+            "/admin/members/00000000-0000-0000-0000-000000000002",
+        ),
+        (
+            "/admin/members/00000000-0000-0000-0000-000000000002/delete",
+            "/admin/members/00000000-0000-0000-0000-000000000002/delete",
+        ),
+        ("/admin/members/not-a-member", "/"),
+        (
+            "/admin/members/00000000-0000-0000-0000-000000000002/rename",
+            "/",
+        ),
         ("https://example.com/slots", "/"),
         ("//example.com/slots", "/"),
         ("/slots\\@example.com", "/"),
