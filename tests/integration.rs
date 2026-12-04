@@ -15,16 +15,16 @@ async fn response_body_string(response: axum::response::Response) -> String {
 /// not depend on the current weekday. The games have no schedule.
 const FIXTURE: &str = "
 INSERT INTO users (id, name, is_admin) VALUES
-    (1, 'Alex', 1),
-    (2, 'Ben', 0),
-    (3, 'Chris', 0),
-    (4, 'Dani', 0),
-    (5, 'Eli', 0),
-    (6, 'Farid', 0),
-    (7, 'Gio', 0),
-    (8, 'Hana', 0),
-    (9, 'Ira', 0),
-    (10, 'Jamali', 0);
+    (x'00000000000000000000000000000001', 'Alex', 1),
+    (x'00000000000000000000000000000002', 'Ben', 0),
+    (x'00000000000000000000000000000003', 'Chris', 0),
+    (x'00000000000000000000000000000004', 'Dani', 0),
+    (x'00000000000000000000000000000005', 'Eli', 0),
+    (x'00000000000000000000000000000006', 'Farid', 0),
+    (x'00000000000000000000000000000007', 'Gio', 0),
+    (x'00000000000000000000000000000008', 'Hana', 0),
+    (x'00000000000000000000000000000009', 'Ira', 0),
+    (x'0000000000000000000000000000000a', 'Jamali', 0);
 
 INSERT INTO slots (id, datetime, venue, max_players, max_waitlist) VALUES
     (1, '2099-01-05T19:00:00Z', 'Luisenschule', 15, 5),
@@ -32,31 +32,31 @@ INSERT INTO slots (id, datetime, venue, max_players, max_waitlist) VALUES
     (3, '2099-01-08T19:00:00Z', 'Diesterweg', 15, 5);
 
 INSERT INTO bookings (slot_id, user_id, position, is_waitlist) VALUES
-    (1, 1, 1, 0),
-    (1, 2, 2, 0),
-    (1, 3, 3, 0),
-    (1, 4, 4, 0),
-    (1, 5, 5, 0),
-    (1, 6, 6, 0),
-    (2, 9, 1, 0),
-    (2, 10, 2, 0),
-    (2, 1, 3, 0),
-    (2, 2, 4, 0),
-    (2, 3, 5, 0),
-    (2, 4, 6, 0),
-    (2, 5, 7, 0),
-    (2, 6, 8, 0),
-    (3, 8, 1, 0),
-    (3, 9, 2, 0),
-    (3, 10, 3, 0),
-    (3, 1, 4, 0),
-    (3, 2, 5, 0);
+    (1, x'00000000000000000000000000000001', 1, 0),
+    (1, x'00000000000000000000000000000002', 2, 0),
+    (1, x'00000000000000000000000000000003', 3, 0),
+    (1, x'00000000000000000000000000000004', 4, 0),
+    (1, x'00000000000000000000000000000005', 5, 0),
+    (1, x'00000000000000000000000000000006', 6, 0),
+    (2, x'00000000000000000000000000000009', 1, 0),
+    (2, x'0000000000000000000000000000000a', 2, 0),
+    (2, x'00000000000000000000000000000001', 3, 0),
+    (2, x'00000000000000000000000000000002', 4, 0),
+    (2, x'00000000000000000000000000000003', 5, 0),
+    (2, x'00000000000000000000000000000004', 6, 0),
+    (2, x'00000000000000000000000000000005', 7, 0),
+    (2, x'00000000000000000000000000000006', 8, 0),
+    (3, x'00000000000000000000000000000008', 1, 0),
+    (3, x'00000000000000000000000000000009', 2, 0),
+    (3, x'0000000000000000000000000000000a', 3, 0),
+    (3, x'00000000000000000000000000000001', 4, 0),
+    (3, x'00000000000000000000000000000002', 5, 0);
 ";
 
 async fn test_pool() -> sqlx::SqlitePool {
     let pool = db::init_pool("sqlite::memory:").await.unwrap();
     sqlx::raw_sql(FIXTURE).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO admin_sessions VALUES ('test-session', 1, unixepoch() + 3600)")
+    sqlx::query("INSERT INTO admin_sessions VALUES ('test-session', x'00000000000000000000000000000001', unixepoch() + 3600)")
         .execute(&pool)
         .await
         .unwrap();
@@ -145,8 +145,11 @@ async fn german_booking_errors_keep_status_and_return_localized_html() {
     let response = app_with_pool(test_pool().await)
         .oneshot(
             Request::post("/slots/9000/signup")
-                .header(header::COOKIE, "user_id=1; hoopline_lang=de")
-                .header("x-hoopline-user", "1")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000001; hoopline_lang=de",
+                )
+                .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
                 .header("hx-request", "true")
                 .body(Body::empty())
                 .unwrap(),
@@ -347,7 +350,10 @@ async fn page_and_icon_urls_use_new_favicons() {
 #[tokio::test]
 async fn welcome_and_overview_show_the_local_logo() {
     let app = app_with_pool_and_brand(test_pool().await, Brand::Slomos);
-    for (path, cookie) in [("/", ""), ("/slots", "user_id=1")] {
+    for (path, cookie) in [
+        ("/", ""),
+        ("/slots", "user_id=00000000-0000-0000-0000-000000000001"),
+    ] {
         let response = app
             .clone()
             .oneshot(
@@ -469,15 +475,15 @@ async fn push_schema_rejects_incomplete_credentials_and_duplicate_promotions() {
     .await;
     assert!(incomplete.is_err());
 
-    sqlx::query("INSERT INTO push_devices (token_hash, user_id, created_at, updated_at) VALUES (?, 1, 0, 0)")
+    sqlx::query("INSERT INTO push_devices (token_hash, user_id, created_at, updated_at) VALUES (?, x'00000000000000000000000000000001', 0, 0)")
         .bind([2_u8; 32].as_slice()).execute(&pool).await.unwrap();
     let booking: i64 =
-        sqlx::query_scalar("SELECT id FROM bookings WHERE slot_id = 1 AND user_id = 1")
+        sqlx::query_scalar("SELECT id FROM bookings WHERE slot_id = 1 AND user_id = x'00000000000000000000000000000001'")
             .fetch_one(&pool)
             .await
             .unwrap();
     let insert = || {
-        sqlx::query("INSERT INTO push_jobs (kind, device_id, generation, user_id, booking_id, created_at, next_attempt_at, expires_at) VALUES ('waitlist_promoted', 1, 0, 1, ?, 0, 0, 10)").bind(booking)
+        sqlx::query("INSERT INTO push_jobs (kind, device_id, generation, user_id, booking_id, created_at, next_attempt_at, expires_at) VALUES ('waitlist_promoted', 1, 0, x'00000000000000000000000000000001', ?, 0, 0, 10)").bind(booking)
     };
     insert().execute(&pool).await.unwrap();
     assert!(insert().execute(&pool).await.is_err());
@@ -697,14 +703,14 @@ async fn wallpapers_are_served_as_webp() {
 async fn insert_waitlist_booking(
     pool: &sqlx::SqlitePool,
     slot_id: i64,
-    user_id: i64,
+    user_id: u128,
     position: i64,
 ) {
     sqlx::query(
         "INSERT INTO bookings (slot_id, user_id, position, is_waitlist) VALUES (?, ?, ?, 1)",
     )
     .bind(slot_id)
-    .bind(user_id)
+    .bind(uuid::Uuid::from_u128(user_id))
     .bind(position)
     .execute(pool)
     .await
@@ -716,7 +722,9 @@ async fn booking_mutations_increment_revision_once_and_failures_do_not() {
     let pool = test_pool().await;
     let before = db::find_slot(&pool, 1).await.unwrap().unwrap().revision;
     assert_eq!(
-        db::signup_for_slot(&pool, 1, 7).await.unwrap(),
+        db::signup_for_slot(&pool, 1, uuid::Uuid::from_u128(7))
+            .await
+            .unwrap(),
         db::SignupOutcome::AddedPlayer
     );
     assert_eq!(
@@ -724,7 +732,9 @@ async fn booking_mutations_increment_revision_once_and_failures_do_not() {
         before + 1
     );
     assert_eq!(
-        db::signup_for_slot(&pool, 1, 7).await.unwrap(),
+        db::signup_for_slot(&pool, 1, uuid::Uuid::from_u128(7))
+            .await
+            .unwrap(),
         db::SignupOutcome::AlreadySignedUp
     );
     assert_eq!(
@@ -732,7 +742,9 @@ async fn booking_mutations_increment_revision_once_and_failures_do_not() {
         before + 1
     );
     assert_eq!(
-        db::cancel_booking_for_slot(&pool, 1, 7).await.unwrap(),
+        db::cancel_booking_for_slot(&pool, 1, uuid::Uuid::from_u128(7))
+            .await
+            .unwrap(),
         db::CancelOutcome::Cancelled
     );
     assert_eq!(
@@ -740,7 +752,9 @@ async fn booking_mutations_increment_revision_once_and_failures_do_not() {
         before + 2
     );
     assert_eq!(
-        db::cancel_booking_for_slot(&pool, 1, 7).await.unwrap(),
+        db::cancel_booking_for_slot(&pool, 1, uuid::Uuid::from_u128(7))
+            .await
+            .unwrap(),
         db::CancelOutcome::NotSignedUp
     );
     assert_eq!(
@@ -753,14 +767,26 @@ async fn booking_mutations_increment_revision_once_and_failures_do_not() {
 async fn admin_mode_requires_admin_session() {
     let pool = test_pool().await;
     for (cookie, uri, expected) in [
-        ("user_id=1", "/slots", false),
-        ("user_id=1; admin_session=test-session", "/slots", true),
         (
-            "user_id=1; admin_session=test-session",
+            "user_id=00000000-0000-0000-0000-000000000001",
+            "/slots",
+            false,
+        ),
+        (
+            "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+            "/slots",
+            true,
+        ),
+        (
+            "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
             "/slots/fragment",
             true,
         ),
-        ("user_id=2", "/slots", false),
+        (
+            "user_id=00000000-0000-0000-0000-000000000002",
+            "/slots",
+            false,
+        ),
     ] {
         let response = app_with_pool(pool.clone())
             .oneshot(
@@ -782,7 +808,10 @@ async fn admin_session_is_bound_to_member_and_leave_revokes_it() {
     let pool = test_pool().await;
     let app = app_with_pool(pool.clone());
     let token = "admin_session=test-session";
-    for cookie in [format!("user_id=2; {token}"), "user_id=1".into()] {
+    for cookie in [
+        format!("user_id=00000000-0000-0000-0000-000000000002; {token}"),
+        "user_id=00000000-0000-0000-0000-000000000001".into(),
+    ] {
         let response = app
             .clone()
             .oneshot(
@@ -796,7 +825,7 @@ async fn admin_session_is_bound_to_member_and_leave_revokes_it() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
-    let cookie = format!("user_id=1; {token}");
+    let cookie = format!("user_id=00000000-0000-0000-0000-000000000001; {token}");
     let response = app
         .clone()
         .oneshot(
@@ -842,7 +871,10 @@ async fn expired_admin_session_cannot_access_admin_pages() {
         .oneshot(
             Request::builder()
                 .uri("/admin/schedule")
-                .header(header::COOKIE, "user_id=1; admin_session=test-session")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+                )
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -862,9 +894,14 @@ async fn selecting_another_member_revokes_admin_session() {
                 .method("POST")
                 .uri("/users/select")
                 .header("sec-fetch-site", "same-origin")
-                .header(header::COOKIE, "user_id=1; admin_session=test-session")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+                )
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from("selected_user_id=2"))
+                .body(Body::from(
+                    "selected_user_id=00000000-0000-0000-0000-000000000002",
+                ))
                 .unwrap(),
         )
         .await
@@ -874,7 +911,10 @@ async fn selecting_another_member_revokes_admin_session() {
         .oneshot(
             Request::builder()
                 .uri("/admin/schedule")
-                .header(header::COOKIE, "user_id=1; admin_session=test-session")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+                )
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -894,10 +934,10 @@ async fn admin_can_append_members_and_reorder_waitlist_with_revision_checks() {
             .header(header::COOKIE, cookie)
             .header(
                 "x-hoopline-user",
-                if cookie.starts_with("user_id=1") {
-                    "1"
+                if cookie.starts_with("user_id=00000000-0000-0000-0000-000000000001") {
+                    "00000000-0000-0000-0000-000000000001"
                 } else {
-                    "2"
+                    "00000000-0000-0000-0000-000000000002"
                 },
             )
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
@@ -907,7 +947,11 @@ async fn admin_can_append_members_and_reorder_waitlist_with_revision_checks() {
     let add = "/admin/slots/1/add";
     let response = app
         .clone()
-        .oneshot(post(add, "user_id=7&revision=0&list=waitlist", "user_id=2"))
+        .oneshot(post(
+            add,
+            "user_id=00000000-0000-0000-0000-000000000007&revision=0&list=waitlist",
+            "user_id=00000000-0000-0000-0000-000000000002",
+        ))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
@@ -915,8 +959,8 @@ async fn admin_can_append_members_and_reorder_waitlist_with_revision_checks() {
         .clone()
         .oneshot(post(
             add,
-            "user_id=7&revision=0&list=waitlist",
-            "user_id=1; admin_session=test-session",
+            "user_id=00000000-0000-0000-0000-000000000007&revision=0&list=waitlist",
+            "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
         ))
         .await
         .unwrap();
@@ -925,8 +969,8 @@ async fn admin_can_append_members_and_reorder_waitlist_with_revision_checks() {
         .clone()
         .oneshot(post(
             add,
-            "user_id=8&revision=0&list=waitlist",
-            "user_id=1; admin_session=test-session",
+            "user_id=00000000-0000-0000-0000-000000000008&revision=0&list=waitlist",
+            "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
         ))
         .await
         .unwrap();
@@ -935,8 +979,8 @@ async fn admin_can_append_members_and_reorder_waitlist_with_revision_checks() {
         .clone()
         .oneshot(post(
             add,
-            "user_id=8&revision=1&list=waitlist",
-            "user_id=1; admin_session=test-session",
+            "user_id=00000000-0000-0000-0000-000000000008&revision=1&list=waitlist",
+            "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
         ))
         .await
         .unwrap();
@@ -944,21 +988,24 @@ async fn admin_can_append_members_and_reorder_waitlist_with_revision_checks() {
     let response = app
         .clone()
         .oneshot(post(
-            "/admin/slots/1/move/8",
+            "/admin/slots/1/move/00000000-0000-0000-0000-000000000008",
             "revision=2&direction=up",
-            "user_id=1; admin_session=test-session",
+            "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
         ))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
-    assert_eq!(slot.waitlist_ids(), vec![8, 7]);
+    assert_eq!(
+        slot.waitlist_ids(),
+        vec![uuid::Uuid::from_u128(8), uuid::Uuid::from_u128(7)]
+    );
     assert_eq!(slot.revision, 3);
     let response = app
         .oneshot(post(
-            "/admin/slots/1/move/8",
+            "/admin/slots/1/move/00000000-0000-0000-0000-000000000008",
             "revision=3&direction=up",
-            "user_id=1; admin_session=test-session",
+            "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
         ))
         .await
         .unwrap();
@@ -971,19 +1018,27 @@ async fn stale_admin_remove_and_promote_leave_bookings_unchanged() {
     let pool = test_pool().await;
     insert_waitlist_booking(&pool, 1, 7, 1).await;
     assert_eq!(
-        db::signup_for_slot(&pool, 1, 8).await.unwrap(),
+        db::signup_for_slot(&pool, 1, uuid::Uuid::from_u128(8))
+            .await
+            .unwrap(),
         db::SignupOutcome::AddedPlayer
     );
     let app = app_with_pool(pool.clone());
-    for uri in ["/admin/slots/1/remove/2", "/admin/slots/1/promote/7"] {
+    for uri in [
+        "/admin/slots/1/remove/00000000-0000-0000-0000-000000000002",
+        "/admin/slots/1/promote/00000000-0000-0000-0000-000000000007",
+    ] {
         let response = app
             .clone()
             .oneshot(
                 Request::builder()
                     .method("POST")
                     .uri(uri)
-                    .header(header::COOKIE, "user_id=1; admin_session=test-session")
-                    .header("x-hoopline-user", "1")
+                    .header(
+                        header::COOKIE,
+                        "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+                    )
+                    .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
                     .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                     .body(Body::from("revision=0"))
                     .unwrap(),
@@ -993,8 +1048,8 @@ async fn stale_admin_remove_and_promote_leave_bookings_unchanged() {
         assert_eq!(response.status(), StatusCode::CONFLICT);
     }
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
-    assert!(slot.player_ids().contains(&2));
-    assert_eq!(slot.waitlist_ids(), vec![7]);
+    assert!(slot.player_ids().contains(&uuid::Uuid::from_u128(2)));
+    assert_eq!(slot.waitlist_ids(), vec![uuid::Uuid::from_u128(7)]);
     assert_eq!(slot.revision, 1);
 }
 
@@ -1007,11 +1062,26 @@ async fn admin_roster_actions_work_after_a_game_starts() {
         .unwrap();
     let app = app_with_pool(pool.clone());
     for (uri, body) in [
-        ("/admin/slots/1/add", "user_id=7&revision=0&list=waitlist"),
-        ("/admin/slots/1/add", "user_id=8&revision=1&list=waitlist"),
-        ("/admin/slots/1/move/8", "revision=2&direction=up"),
-        ("/admin/slots/1/promote/8", "revision=3"),
-        ("/admin/slots/1/remove/2", "revision=4"),
+        (
+            "/admin/slots/1/add",
+            "user_id=00000000-0000-0000-0000-000000000007&revision=0&list=waitlist",
+        ),
+        (
+            "/admin/slots/1/add",
+            "user_id=00000000-0000-0000-0000-000000000008&revision=1&list=waitlist",
+        ),
+        (
+            "/admin/slots/1/move/00000000-0000-0000-0000-000000000008",
+            "revision=2&direction=up",
+        ),
+        (
+            "/admin/slots/1/promote/00000000-0000-0000-0000-000000000008",
+            "revision=3",
+        ),
+        (
+            "/admin/slots/1/remove/00000000-0000-0000-0000-000000000002",
+            "revision=4",
+        ),
     ] {
         let response = app
             .clone()
@@ -1019,8 +1089,11 @@ async fn admin_roster_actions_work_after_a_game_starts() {
                 Request::builder()
                     .method("POST")
                     .uri(uri)
-                    .header(header::COOKIE, "user_id=1; admin_session=test-session")
-                    .header("x-hoopline-user", "1")
+                    .header(
+                        header::COOKIE,
+                        "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+                    )
+                    .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
                     .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                     .body(Body::from(body))
                     .unwrap(),
@@ -1030,9 +1103,9 @@ async fn admin_roster_actions_work_after_a_game_starts() {
         assert_eq!(response.status(), StatusCode::OK, "{uri}");
     }
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
-    assert!(!slot.player_ids().contains(&2));
-    assert!(slot.player_ids().contains(&8));
-    assert!(slot.player_ids().contains(&7));
+    assert!(!slot.player_ids().contains(&uuid::Uuid::from_u128(2)));
+    assert!(slot.player_ids().contains(&uuid::Uuid::from_u128(8)));
+    assert!(slot.player_ids().contains(&uuid::Uuid::from_u128(7)));
     assert_eq!(slot.revision, 5);
 }
 
@@ -1044,8 +1117,11 @@ async fn admin_game_edit_requires_booking_choice_and_rejects_stale_forms() {
         Request::builder()
             .method("POST")
             .uri("/admin/slots/1/edit")
-            .header(header::COOKIE, "user_id=1; admin_session=test-session")
-            .header("x-hoopline-user", "1")
+            .header(
+                header::COOKIE,
+                "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+            )
+            .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
             .header("hx-request", "true")
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(Body::from(body))
@@ -1095,8 +1171,11 @@ async fn game_edit_clear_and_noop_are_safe() {
         Request::builder()
             .method("POST")
             .uri("/admin/slots/1/edit")
-            .header(header::COOKIE, "user_id=1; admin_session=test-session")
-            .header("x-hoopline-user", "1")
+            .header(
+                header::COOKIE,
+                "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+            )
+            .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(Body::from(body))
             .unwrap()
@@ -1112,8 +1191,11 @@ async fn game_edit_clear_and_noop_are_safe() {
             Request::builder()
                 .method("POST")
                 .uri("/admin/slots/1/edit")
-                .header(header::COOKIE, "user_id=1; admin_session=test-session")
-                .header("x-hoopline-user", "1")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+                )
+                .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::from(noop))
                 .unwrap(),
@@ -1173,7 +1255,11 @@ async fn schedule_changes_require_admin_and_preserve_existing_games() {
     );
     assert_eq!(
         app.clone()
-            .oneshot(request("user_id=2", "2", fields))
+            .oneshot(request(
+                "user_id=00000000-0000-0000-0000-000000000002",
+                "00000000-0000-0000-0000-000000000002",
+                fields
+            ))
             .await
             .unwrap()
             .status(),
@@ -1182,8 +1268,8 @@ async fn schedule_changes_require_admin_and_preserve_existing_games() {
     assert_eq!(
         app.clone()
             .oneshot(request(
-                "user_id=1; admin_session=test-session",
-                "2",
+                "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+                "00000000-0000-0000-0000-000000000002",
                 fields
             ))
             .await
@@ -1194,8 +1280,8 @@ async fn schedule_changes_require_admin_and_preserve_existing_games() {
     assert_eq!(
         app.clone()
             .oneshot(request(
-                "user_id=1; admin_session=test-session",
-                "1",
+                "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+                "00000000-0000-0000-0000-000000000001",
                 fields
             ))
             .await
@@ -1205,8 +1291,8 @@ async fn schedule_changes_require_admin_and_preserve_existing_games() {
     );
     assert_eq!(
         app.oneshot(request(
-            "user_id=1; admin_session=test-session",
-            "1",
+            "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+            "00000000-0000-0000-0000-000000000001",
             fields
         ))
         .await
@@ -1231,8 +1317,11 @@ async fn schedule_length_carries_to_generated_games_and_shows_the_end_time() {
             Request::builder()
                 .method("POST")
                 .uri("/admin/schedule")
-                .header(header::COOKIE, "user_id=1; admin_session=test-session")
-                .header("x-hoopline-user", "1")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+                )
+                .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::from(fields))
                 .unwrap(),
@@ -1253,7 +1342,10 @@ async fn schedule_length_carries_to_generated_games_and_shows_the_end_time() {
         .oneshot(
             Request::builder()
                 .uri("/slots")
-                .header(header::COOKIE, "user_id=2")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000002",
+                )
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1309,8 +1401,11 @@ async fn moved_generated_game_is_not_recreated_by_renewal() {
             Request::builder()
                 .method("POST")
                 .uri(format!("/admin/slots/{id}/edit"))
-                .header(header::COOKIE, "user_id=1; admin_session=test-session")
-                .header("x-hoopline-user", "1")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+                )
+                .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::from(body))
                 .unwrap(),
@@ -1339,8 +1434,11 @@ async fn conflicting_game_edit_keeps_all_bookings_and_original_location() {
             Request::builder()
                 .method("POST")
                 .uri("/admin/slots/1/edit")
-                .header(header::COOKIE, "user_id=1; admin_session=test-session")
-                .header("x-hoopline-user", "1")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+                )
+                .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::from(body))
                 .unwrap(),
@@ -1367,8 +1465,11 @@ async fn release_time_rejects_stale_and_ambiguous_settings() {
         Request::builder()
             .method("POST")
             .uri("/admin/release-time")
-            .header(header::COOKIE, "user_id=1; admin_session=test-session")
-            .header("x-hoopline-user", "1")
+            .header(
+                header::COOKIE,
+                "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+            )
+            .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(Body::from(body))
             .unwrap()
@@ -1428,9 +1529,12 @@ async fn manual_generation_reports_conflicting_linked_game() {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/admin/slots/generate?as=1")
+                .uri("/admin/slots/generate?as=00000000-0000-0000-0000-000000000001")
                 .header("sec-fetch-site", "same-origin")
-                .header(header::COOKIE, "user_id=1; admin_session=test-session")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+                )
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::empty())
                 .unwrap(),
@@ -1455,7 +1559,10 @@ async fn schedule_after_redirect(app: &axum::Router, location: &str) -> String {
         .oneshot(
             Request::builder()
                 .uri(path)
-                .header(header::COOKIE, "user_id=1; admin_session=test-session")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+                )
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1474,7 +1581,10 @@ async fn get_root_returns_ok_and_body() {
         .oneshot(
             Request::builder()
                 .uri("/")
-                .header(header::COOKIE, "user_id=2")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000002",
+                )
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1506,7 +1616,10 @@ async fn get_slots_returns_seeded_data() {
         .oneshot(
             Request::builder()
                 .uri("/slots")
-                .header(header::COOKIE, "user_id=2")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000002",
+                )
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1531,7 +1644,10 @@ async fn get_slots_fragment_reflects_selected_user_from_cookie() {
         .oneshot(
             Request::builder()
                 .uri("/slots/fragment")
-                .header(header::COOKIE, "user_id=1")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000001",
+                )
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1601,7 +1717,9 @@ async fn post_users_select_sets_cookie_and_persists_identity() {
                 .uri("/users/select")
                 .header("sec-fetch-site", "same-origin")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from("selected_user_id=2"))
+                .body(Body::from(
+                    "selected_user_id=00000000-0000-0000-0000-000000000002",
+                ))
                 .unwrap(),
         )
         .await
@@ -1616,7 +1734,7 @@ async fn post_users_select_sets_cookie_and_persists_identity() {
         .to_str()
         .unwrap()
         .to_string();
-    assert!(set_cookie.contains("user_id=2"));
+    assert!(set_cookie.contains("user_id=00000000-0000-0000-0000-000000000002"));
     assert!(set_cookie.contains("Max-Age=31536000"));
     assert!(set_cookie.contains("HttpOnly"));
     assert!(set_cookie.contains("SameSite=Lax"));
@@ -1647,7 +1765,10 @@ async fn get_users_shows_admin_tools_for_admin_cookie() {
         .oneshot(
             Request::builder()
                 .uri("/users")
-                .header(header::COOKIE, "user_id=1; admin_session=test-session")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+                )
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1712,8 +1833,11 @@ async fn post_slots_signup_adds_player_and_highlights_current_user() {
             Request::builder()
                 .method("POST")
                 .uri("/slots/3/signup")
-                .header(header::COOKIE, "user_id=6")
-                .header("x-hoopline-user", "6")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000006",
+                )
+                .header("x-hoopline-user", "00000000-0000-0000-0000-000000000006")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1731,7 +1855,7 @@ async fn post_slots_signup_adds_player_and_highlights_current_user() {
     let booking =
         sqlx::query("SELECT is_waitlist, position FROM bookings WHERE slot_id = ? AND user_id = ?")
             .bind(3_i64)
-            .bind(6_i64)
+            .bind(uuid::Uuid::from_u128(6))
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -1757,8 +1881,11 @@ async fn post_slots_cancel_promotes_waitlist_after_player_cancel() {
             Request::builder()
                 .method("POST")
                 .uri("/slots/1/cancel")
-                .header(header::COOKIE, "user_id=2")
-                .header("x-hoopline-user", "2")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000002",
+                )
+                .header("x-hoopline-user", "00000000-0000-0000-0000-000000000002")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1770,7 +1897,7 @@ async fn post_slots_cancel_promotes_waitlist_after_player_cancel() {
     let cancelled_count: i64 =
         sqlx::query("SELECT COUNT(*) as count FROM bookings WHERE slot_id = ? AND user_id = ?")
             .bind(1_i64)
-            .bind(2_i64)
+            .bind(uuid::Uuid::from_u128(2))
             .fetch_one(&pool)
             .await
             .unwrap()
@@ -1780,7 +1907,7 @@ async fn post_slots_cancel_promotes_waitlist_after_player_cancel() {
     let promoted_booking =
         sqlx::query("SELECT is_waitlist, position FROM bookings WHERE slot_id = ? AND user_id = ?")
             .bind(1_i64)
-            .bind(7_i64)
+            .bind(uuid::Uuid::from_u128(7))
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -1790,7 +1917,7 @@ async fn post_slots_cancel_promotes_waitlist_after_player_cancel() {
     let shifted_waitlist =
         sqlx::query("SELECT is_waitlist, position FROM bookings WHERE slot_id = ? AND user_id = ?")
             .bind(1_i64)
-            .bind(8_i64)
+            .bind(uuid::Uuid::from_u128(8))
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -1817,8 +1944,11 @@ async fn post_slots_cancel_shifts_waitlist_after_waitlist_cancel() {
             Request::builder()
                 .method("POST")
                 .uri("/slots/3/cancel")
-                .header(header::COOKIE, "user_id=4")
-                .header("x-hoopline-user", "4")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000004",
+                )
+                .header("x-hoopline-user", "00000000-0000-0000-0000-000000000004")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1830,7 +1960,7 @@ async fn post_slots_cancel_shifts_waitlist_after_waitlist_cancel() {
     let cancelled_count: i64 =
         sqlx::query("SELECT COUNT(*) as count FROM bookings WHERE slot_id = ? AND user_id = ?")
             .bind(3_i64)
-            .bind(4_i64)
+            .bind(uuid::Uuid::from_u128(4))
             .fetch_one(&pool)
             .await
             .unwrap()
@@ -1840,7 +1970,7 @@ async fn post_slots_cancel_shifts_waitlist_after_waitlist_cancel() {
     let shifted_waitlist =
         sqlx::query("SELECT is_waitlist, position FROM bookings WHERE slot_id = ? AND user_id = ?")
             .bind(3_i64)
-            .bind(5_i64)
+            .bind(uuid::Uuid::from_u128(5))
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -1857,9 +1987,12 @@ async fn post_admin_remove_rejects_non_admin() {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/admin/slots/1/remove/2")
-                .header(header::COOKIE, "user_id=2")
-                .header("x-hoopline-user", "2")
+                .uri("/admin/slots/1/remove/00000000-0000-0000-0000-000000000002")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000002",
+                )
+                .header("x-hoopline-user", "00000000-0000-0000-0000-000000000002")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1885,9 +2018,12 @@ async fn post_admin_remove_triggers_waitlist_promotion() {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/admin/slots/1/remove/2")
-                .header(header::COOKIE, "user_id=1; admin_session=test-session")
-                .header("x-hoopline-user", "1")
+                .uri("/admin/slots/1/remove/00000000-0000-0000-0000-000000000002")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+                )
+                .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::from("revision=0"))
                 .unwrap(),
@@ -1903,7 +2039,7 @@ async fn post_admin_remove_triggers_waitlist_promotion() {
     let removed_count: i64 =
         sqlx::query("SELECT COUNT(*) as count FROM bookings WHERE slot_id = ? AND user_id = ?")
             .bind(1_i64)
-            .bind(2_i64)
+            .bind(uuid::Uuid::from_u128(2))
             .fetch_one(&pool)
             .await
             .unwrap()
@@ -1913,7 +2049,7 @@ async fn post_admin_remove_triggers_waitlist_promotion() {
     let promoted_booking =
         sqlx::query("SELECT is_waitlist, position FROM bookings WHERE slot_id = ? AND user_id = ?")
             .bind(1_i64)
-            .bind(7_i64)
+            .bind(uuid::Uuid::from_u128(7))
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -1938,9 +2074,12 @@ async fn post_admin_promote_moves_target_from_waitlist_to_players() {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/admin/slots/3/promote/4")
-                .header(header::COOKIE, "user_id=1; admin_session=test-session")
-                .header("x-hoopline-user", "1")
+                .uri("/admin/slots/3/promote/00000000-0000-0000-0000-000000000004")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+                )
+                .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::from("revision=0"))
                 .unwrap(),
@@ -1953,7 +2092,7 @@ async fn post_admin_promote_moves_target_from_waitlist_to_players() {
     let promoted =
         sqlx::query("SELECT is_waitlist, position FROM bookings WHERE slot_id = ? AND user_id = ?")
             .bind(3_i64)
-            .bind(4_i64)
+            .bind(uuid::Uuid::from_u128(4))
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -1963,7 +2102,7 @@ async fn post_admin_promote_moves_target_from_waitlist_to_players() {
     let shifted =
         sqlx::query("SELECT is_waitlist, position FROM bookings WHERE slot_id = ? AND user_id = ?")
             .bind(3_i64)
-            .bind(5_i64)
+            .bind(uuid::Uuid::from_u128(5))
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -1982,9 +2121,12 @@ async fn post_admin_generate_slots_rejects_non_admin() {
                 .method("POST")
                 .uri("/admin/slots/generate")
                 .header("sec-fetch-site", "same-origin")
-                .header(header::COOKIE, "user_id=2")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000002",
+                )
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from("user_id=2"))
+                .body(Body::from("user_id=00000000-0000-0000-0000-000000000002"))
                 .unwrap(),
         )
         .await
@@ -2000,17 +2142,26 @@ async fn post_admin_generate_slots_rejects_a_stale_page_member() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    for query in ["?as=2", "?as=", "", "?as=not-an-id", "?user_id=1"] {
+    for query in [
+        "?as=00000000-0000-0000-0000-000000000002",
+        "?as=",
+        "",
+        "?as=not-an-id",
+        "?user_id=00000000-0000-0000-0000-000000000001",
+    ] {
         let response = app_with_pool(pool.clone())
             .oneshot(
                 Request::builder()
                     .method("POST")
                     .uri(format!("/admin/slots/generate{query}"))
                     .header("sec-fetch-site", "same-origin")
-                    .header(header::COOKIE, "user_id=1; admin_session=test-session")
+                    .header(
+                        header::COOKIE,
+                        "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+                    )
                     .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                     // The old hidden field no longer counts as the displayed member.
-                    .body(Body::from("user_id=1"))
+                    .body(Body::from("user_id=00000000-0000-0000-0000-000000000001"))
                     .unwrap(),
             )
             .await
@@ -2027,8 +2178,11 @@ async fn post_admin_generate_slots_rejects_a_stale_page_member() {
 async fn generate_with_headers(pool: &sqlx::SqlitePool, headers: &[(&str, &str)]) -> StatusCode {
     let mut request = Request::builder()
         .method("POST")
-        .uri("/admin/slots/generate?as=1")
-        .header(header::COOKIE, "user_id=1; admin_session=test-session")
+        .uri("/admin/slots/generate?as=00000000-0000-0000-0000-000000000001")
+        .header(
+            header::COOKIE,
+            "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+        )
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
     for (name, value) in headers {
         request = request.header(*name, *value);
@@ -2109,7 +2263,10 @@ async fn generate_button_is_on_the_schedule_page_not_the_overview() {
     let get = |uri: &'static str| {
         Request::builder()
             .uri(uri)
-            .header(header::COOKIE, "user_id=1; admin_session=test-session")
+            .header(
+                header::COOKIE,
+                "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+            )
             .body(Body::empty())
             .unwrap()
     };
@@ -2122,7 +2279,7 @@ async fn generate_button_is_on_the_schedule_page_not_the_overview() {
     assert!(!fragment.contains("/admin/slots/generate"), "{fragment}");
     let schedule = response_body_string(app.oneshot(get("/admin/schedule")).await.unwrap()).await;
     assert!(
-        schedule.contains("action=\"/admin/slots/generate?as=1\" method=\"post\""),
+        schedule.contains("action=\"/admin/slots/generate?as=00000000-0000-0000-0000-000000000001\" method=\"post\""),
         "{schedule}"
     );
 }
@@ -2143,9 +2300,12 @@ async fn post_admin_generate_slots_creates_future_slots() {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/admin/slots/generate?as=1")
+                .uri("/admin/slots/generate?as=00000000-0000-0000-0000-000000000001")
                 .header("sec-fetch-site", "same-origin")
-                .header(header::COOKIE, "user_id=1; admin_session=test-session")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+                )
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::empty())
                 .unwrap(),
@@ -2220,7 +2380,10 @@ async fn past_slots_are_hidden_and_reject_direct_signup() {
         .oneshot(
             Request::builder()
                 .uri("/")
-                .header(header::COOKIE, "user_id=2")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000002",
+                )
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -2234,8 +2397,11 @@ async fn past_slots_are_hidden_and_reject_direct_signup() {
             Request::builder()
                 .method("POST")
                 .uri("/slots/1/signup")
-                .header(header::COOKIE, "user_id=7")
-                .header("x-hoopline-user", "7")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000007",
+                )
+                .header("x-hoopline-user", "00000000-0000-0000-0000-000000000007")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -2248,7 +2414,7 @@ async fn past_slots_are_hidden_and_reject_direct_signup() {
             .contains("This slot has started")
     );
     let count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM bookings WHERE slot_id = 1 AND user_id = 7")
+        sqlx::query_scalar("SELECT count(*) FROM bookings WHERE slot_id = 1 AND user_id = x'00000000000000000000000000000007'")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -2269,8 +2435,11 @@ async fn rendered_capacity_status_and_cancellation_match_database() {
             Request::builder()
                 .method("POST")
                 .uri("/slots/1/signup")
-                .header(header::COOKIE, "user_id=7")
-                .header("x-hoopline-user", "7")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000007",
+                )
+                .header("x-hoopline-user", "00000000-0000-0000-0000-000000000007")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -2287,8 +2456,11 @@ async fn rendered_capacity_status_and_cancellation_match_database() {
             Request::builder()
                 .method("POST")
                 .uri("/slots/1/cancel")
-                .header(header::COOKIE, "user_id=7")
-                .header("x-hoopline-user", "7")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000007",
+                )
+                .header("x-hoopline-user", "00000000-0000-0000-0000-000000000007")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -2316,7 +2488,10 @@ async fn identity_selection_requires_an_existing_id() {
                     .uri("/users/select")
                     .header("sec-fetch-site", "same-origin")
                     .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                    .body(Body::from(format!("selected_user_id={id}")))
+                    .body(Body::from(format!(
+                        "selected_user_id={}",
+                        uuid::Uuid::from_u128(id)
+                    )))
                     .unwrap(),
             )
             .await
@@ -2332,7 +2507,10 @@ async fn identity_selection_requires_an_existing_id() {
         .oneshot(
             Request::builder()
                 .uri("/users")
-                .header(header::COOKIE, "user_id=2")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000002",
+                )
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -2358,7 +2536,10 @@ async fn new_name_validation_and_empty_state_are_clear() {
         .oneshot(
             Request::builder()
                 .uri("/")
-                .header(header::COOKIE, "user_id=2")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000002",
+                )
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -2453,7 +2634,11 @@ async fn file_database_serializes_simultaneous_signups_without_overbooking() {
 async fn overview_requires_a_valid_remembered_identity() {
     let app = app_with_pool(test_pool().await);
     for uri in ["/", "/slots"] {
-        for cookie in ["", "user_id=invalid", "user_id=999999"] {
+        for cookie in [
+            "",
+            "user_id=invalid",
+            "user_id=00000000-0000-0000-0000-0000000f423f",
+        ] {
             let response = app
                 .clone()
                 .oneshot(
@@ -2500,7 +2685,9 @@ async fn htmx_name_selection_uses_full_page_redirect_and_persistent_cookie() {
                 .header("sec-fetch-site", "same-origin")
                 .header("hx-request", "true")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from("selected_user_id=2"))
+                .body(Body::from(
+                    "selected_user_id=00000000-0000-0000-0000-000000000002",
+                ))
                 .unwrap(),
         )
         .await
@@ -2508,7 +2695,7 @@ async fn htmx_name_selection_uses_full_page_redirect_and_persistent_cookie() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()["hx-redirect"], "/slots");
     let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
-    assert!(cookie.contains("user_id=2; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax"));
+    assert!(cookie.contains("user_id=00000000-0000-0000-0000-000000000002; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax"));
 }
 
 #[tokio::test]
@@ -2526,7 +2713,10 @@ async fn logout_clears_identity_without_removing_bookings() {
                 .method("POST")
                 .uri("/users/logout")
                 .header("sec-fetch-site", "same-origin")
-                .header(header::COOKIE, "user_id=2")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000002",
+                )
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -2561,13 +2751,13 @@ async fn logout_clears_identity_without_removing_bookings() {
 #[tokio::test]
 async fn explicit_selection_uses_id_when_legacy_names_differ_only_in_case() {
     let pool = test_pool().await;
-    let id: i64 =
-        sqlx::query_scalar("INSERT INTO users (name, is_admin) VALUES ('ben', 0) RETURNING id")
+    let id: uuid::Uuid =
+        sqlx::query_scalar("INSERT INTO users (id,name, is_admin) VALUES (x'0000000000000000000000000000000b', 'ben', 0) RETURNING id")
             .fetch_one(&pool)
             .await
             .unwrap();
     let app = app_with_pool(pool);
-    for (selected_id, name) in [(2, "Ben"), (id, "ben")] {
+    for (selected_id, name) in [(uuid::Uuid::from_u128(2), "Ben"), (id, "ben")] {
         let response = app
             .clone()
             .oneshot(
@@ -2596,7 +2786,7 @@ async fn explicit_selection_uses_id_when_legacy_names_differ_only_in_case() {
 #[tokio::test]
 async fn typed_name_without_an_explicit_selection_cannot_choose_an_account() {
     let pool = test_pool().await;
-    sqlx::query("INSERT INTO users (name, is_admin) VALUES ('ben', 0)")
+    sqlx::query("INSERT INTO users (id,name, is_admin) VALUES (x'0000000000000000000000000000000b', 'ben', 0)")
         .execute(&pool)
         .await
         .unwrap();
@@ -2626,7 +2816,7 @@ async fn typed_name_without_an_explicit_selection_cannot_choose_an_account() {
     }
 }
 
-async fn booking_state(pool: &sqlx::SqlitePool) -> Vec<(i64, i64, i64, i64)> {
+async fn booking_state(pool: &sqlx::SqlitePool) -> Vec<(i64, uuid::Uuid, i64, i64)> {
     sqlx::query("SELECT slot_id, user_id, position, is_waitlist FROM bookings ORDER BY id")
         .fetch_all(pool)
         .await
@@ -2654,22 +2844,30 @@ async fn stale_displayed_identity_cannot_change_bookings_or_generate_slots() {
         .await
         .unwrap();
     for (uri, cookie, displayed_id) in [
-        ("/slots/3/signup", "user_id=6", "7"),
-        ("/slots/1/cancel", "user_id=2", "1"),
         (
-            "/admin/slots/1/remove/2",
-            "user_id=1; admin_session=test-session",
-            "2",
+            "/slots/3/signup",
+            "user_id=00000000-0000-0000-0000-000000000006",
+            "7",
         ),
         (
-            "/admin/slots/3/promote/4",
-            "user_id=1; admin_session=test-session",
-            "2",
+            "/slots/1/cancel",
+            "user_id=00000000-0000-0000-0000-000000000002",
+            "00000000-0000-0000-0000-000000000001",
+        ),
+        (
+            "/admin/slots/1/remove/00000000-0000-0000-0000-000000000002",
+            "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+            "00000000-0000-0000-0000-000000000002",
+        ),
+        (
+            "/admin/slots/3/promote/00000000-0000-0000-0000-000000000004",
+            "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+            "00000000-0000-0000-0000-000000000002",
         ),
         (
             "/admin/slots/generate",
-            "user_id=1; admin_session=test-session",
-            "2",
+            "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+            "00000000-0000-0000-0000-000000000002",
         ),
     ] {
         let response = app
@@ -2710,19 +2908,25 @@ async fn missing_or_invalid_displayed_identity_cannot_modify_bookings() {
     let before = booking_state(&pool).await;
     for displayed in [None, Some(""), Some("not-an-id"), Some("999999")] {
         for (uri, cookie) in [
-            ("/slots/3/signup", "user_id=6"),
-            ("/slots/3/cancel", "user_id=6"),
             (
-                "/admin/slots/1/remove/2",
-                "user_id=1; admin_session=test-session",
+                "/slots/3/signup",
+                "user_id=00000000-0000-0000-0000-000000000006",
             ),
             (
-                "/admin/slots/3/promote/4",
-                "user_id=1; admin_session=test-session",
+                "/slots/3/cancel",
+                "user_id=00000000-0000-0000-0000-000000000006",
+            ),
+            (
+                "/admin/slots/1/remove/00000000-0000-0000-0000-000000000002",
+                "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+            ),
+            (
+                "/admin/slots/3/promote/00000000-0000-0000-0000-000000000004",
+                "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
             ),
             (
                 "/admin/slots/generate",
-                "user_id=1; admin_session=test-session",
+                "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
             ),
         ] {
             let mut request = Request::builder()
@@ -2752,7 +2956,12 @@ async fn logged_out_or_deleted_cookie_cannot_act_on_a_remembered_page() {
     let pool = test_pool().await;
     let app = app_with_pool(pool.clone());
     let before = booking_state(&pool).await;
-    for cookie in ["", "user_id=", "user_id=invalid", "user_id=999999"] {
+    for cookie in [
+        "",
+        "user_id=",
+        "user_id=invalid",
+        "user_id=00000000-0000-0000-0000-0000000f423f",
+    ] {
         for uri in ["/slots/3/signup", "/slots/3/cancel"] {
             let response = app
                 .clone()
@@ -2761,7 +2970,7 @@ async fn logged_out_or_deleted_cookie_cannot_act_on_a_remembered_page() {
                         .method("POST")
                         .uri(uri)
                         .header(header::COOKIE, cookie)
-                        .header("x-hoopline-user", "6")
+                        .header("x-hoopline-user", "00000000-0000-0000-0000-000000000006")
                         .body(Body::empty())
                         .unwrap(),
                 )
@@ -2801,8 +3010,8 @@ async fn plain_signup_redirects_to_the_card_and_htmx_still_gets_the_card() {
     let response = app
         .clone()
         .oneshot(plain_post(
-            "/slots/3/signup?as=6",
-            "user_id=6",
+            "/slots/3/signup?as=00000000-0000-0000-0000-000000000006",
+            "user_id=00000000-0000-0000-0000-000000000006",
             Some("same-origin"),
             "",
         ))
@@ -2811,15 +3020,15 @@ async fn plain_signup_redirects_to_the_card_and_htmx_still_gets_the_card() {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(response.headers()[header::LOCATION], "/slots#slot-3");
     let slot = db::find_slot(&pool, 3).await.unwrap().unwrap();
-    assert!(slot.player_ids().contains(&6));
+    assert!(slot.player_ids().contains(&uuid::Uuid::from_u128(6)));
 
     // A form for member 7 after the cookie changed to member 8 still fails.
     let before = booking_state(&pool).await;
     let response = app
         .clone()
         .oneshot(plain_post(
-            "/slots/3/signup?as=7",
-            "user_id=8",
+            "/slots/3/signup?as=00000000-0000-0000-0000-000000000007",
+            "user_id=00000000-0000-0000-0000-000000000008",
             Some("same-origin"),
             "",
         ))
@@ -2836,8 +3045,11 @@ async fn plain_signup_redirects_to_the_card_and_htmx_still_gets_the_card() {
             Request::builder()
                 .method("POST")
                 .uri("/slots/3/signup")
-                .header(header::COOKIE, "user_id=7")
-                .header("x-hoopline-user", "7")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000007",
+                )
+                .header("x-hoopline-user", "00000000-0000-0000-0000-000000000007")
                 .header("hx-request", "true")
                 .body(Body::empty())
                 .unwrap(),
@@ -2854,14 +3066,14 @@ async fn plain_signup_redirects_to_the_card_and_htmx_still_gets_the_card() {
 async fn plain_admin_roster_posts_redirect_to_the_card() {
     let pool = test_pool().await;
     let app = app_with_pool(pool.clone());
-    let admin = "user_id=1; admin_session=test-session";
+    let admin = "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session";
     let response = app
         .clone()
         .oneshot(plain_post(
-            "/admin/slots/1/add?as=1",
+            "/admin/slots/1/add?as=00000000-0000-0000-0000-000000000001",
             admin,
             Some("same-origin"),
-            "user_id=7&revision=0&list=waitlist",
+            "user_id=00000000-0000-0000-0000-000000000007&revision=0&list=waitlist",
         ))
         .await
         .unwrap();
@@ -2869,7 +3081,7 @@ async fn plain_admin_roster_posts_redirect_to_the_card() {
     assert_eq!(response.headers()[header::LOCATION], "/slots#slot-1");
     let response = app
         .oneshot(plain_post(
-            "/admin/slots/1/remove/7?as=1",
+            "/admin/slots/1/remove/00000000-0000-0000-0000-000000000007?as=00000000-0000-0000-0000-000000000001",
             admin,
             Some("same-origin"),
             "revision=1",
@@ -2878,7 +3090,7 @@ async fn plain_admin_roster_posts_redirect_to_the_card() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
-    assert_eq!(slot.waitlist_ids(), Vec::<i64>::new());
+    assert_eq!(slot.waitlist_ids(), Vec::<uuid::Uuid>::new());
 }
 
 #[tokio::test]
@@ -2891,31 +3103,67 @@ async fn cross_site_plain_posts_are_rejected_without_changes() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    let admin = "user_id=1; admin_session=test-session";
+    let admin = "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session";
     for site in [Some("cross-site"), Some("same-site"), None] {
         for (uri, cookie, body) in [
-            ("/slots/3/signup?as=6", "user_id=6", ""),
-            ("/slots/1/cancel?as=2", "user_id=2", ""),
             (
-                "/admin/slots/3/add?as=1",
-                admin,
-                "user_id=7&revision=1&list=players",
+                "/slots/3/signup?as=00000000-0000-0000-0000-000000000006",
+                "user_id=00000000-0000-0000-0000-000000000006",
+                "",
             ),
-            ("/admin/slots/1/remove/2?as=1", admin, "revision=0"),
             (
-                "/admin/slots/3/move/4?as=1",
+                "/slots/1/cancel?as=00000000-0000-0000-0000-000000000002",
+                "user_id=00000000-0000-0000-0000-000000000002",
+                "",
+            ),
+            (
+                "/admin/slots/3/add?as=00000000-0000-0000-0000-000000000001",
+                admin,
+                "user_id=00000000-0000-0000-0000-000000000007&revision=1&list=players",
+            ),
+            (
+                "/admin/slots/1/remove/00000000-0000-0000-0000-000000000002?as=00000000-0000-0000-0000-000000000001",
+                admin,
+                "revision=0",
+            ),
+            (
+                "/admin/slots/3/move/00000000-0000-0000-0000-000000000004?as=00000000-0000-0000-0000-000000000001",
                 admin,
                 "revision=1&direction=down",
             ),
-            ("/admin/slots/3/promote/4?as=1", admin, "revision=1"),
-            ("/admin/slots/generate?as=1", admin, ""),
-            ("/users/select", "user_id=2", "selected_user_id=3"),
+            (
+                "/admin/slots/3/promote/00000000-0000-0000-0000-000000000004?as=00000000-0000-0000-0000-000000000001",
+                admin,
+                "revision=1",
+            ),
+            (
+                "/admin/slots/generate?as=00000000-0000-0000-0000-000000000001",
+                admin,
+                "",
+            ),
+            (
+                "/users/select",
+                "user_id=00000000-0000-0000-0000-000000000002",
+                "selected_user_id=00000000-0000-0000-0000-000000000003",
+            ),
             ("/users/select", "", "member_name=Ben"),
             ("/users/select", "", "new_user_name=Mallory"),
-            ("/users/logout", "user_id=2", ""),
+            (
+                "/users/logout",
+                "user_id=00000000-0000-0000-0000-000000000002",
+                "",
+            ),
             ("/admin/logout", admin, ""),
-            ("/admin/login", "user_id=1", "user_id=1&password=wrong"),
-            ("/language", "user_id=2", "locale=de&return_to=%2Fslots"),
+            (
+                "/admin/login",
+                "user_id=00000000-0000-0000-0000-000000000001",
+                "user_id=00000000-0000-0000-0000-000000000001&password=wrong",
+            ),
+            (
+                "/language",
+                "user_id=00000000-0000-0000-0000-000000000002",
+                "locale=de&return_to=%2Fslots",
+            ),
         ] {
             let response = app
                 .clone()
@@ -2961,7 +3209,10 @@ async fn cancel_without_javascript_asks_first_then_cancels() {
     };
     let card = response_body_string(
         app.clone()
-            .oneshot(get("/slots", "user_id=2"))
+            .oneshot(get(
+                "/slots",
+                "user_id=00000000-0000-0000-0000-000000000002",
+            ))
             .await
             .unwrap(),
     )
@@ -2974,7 +3225,10 @@ async fn cancel_without_javascript_asks_first_then_cancels() {
 
     let response = app
         .clone()
-        .oneshot(get("/slots/1/cancel", "user_id=2"))
+        .oneshot(get(
+            "/slots/1/cancel",
+            "user_id=00000000-0000-0000-0000-000000000002",
+        ))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -2982,7 +3236,9 @@ async fn cancel_without_javascript_asks_first_then_cancels() {
     assert!(page.contains("Cancel your booking for "), "{page}");
     assert!(page.contains(" at Luisenschule?"), "{page}");
     assert!(
-        page.contains(r#"action="/slots/1/cancel?as=2" method="post""#),
+        page.contains(
+            r#"action="/slots/1/cancel?as=00000000-0000-0000-0000-000000000002" method="post""#
+        ),
         "{page}"
     );
     assert!(
@@ -2996,13 +3252,16 @@ async fn cancel_without_javascript_asks_first_then_cancels() {
             .unwrap()
             .unwrap()
             .player_ids()
-            .contains(&2)
+            .contains(&uuid::Uuid::from_u128(2))
     );
 
     // A member who is not on the game goes back to the card.
     let response = app
         .clone()
-        .oneshot(get("/slots/1/cancel", "user_id=7"))
+        .oneshot(get(
+            "/slots/1/cancel",
+            "user_id=00000000-0000-0000-0000-000000000007",
+        ))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
@@ -3010,8 +3269,8 @@ async fn cancel_without_javascript_asks_first_then_cancels() {
 
     let response = app
         .oneshot(plain_post(
-            "/slots/1/cancel?as=2",
-            "user_id=2",
+            "/slots/1/cancel?as=00000000-0000-0000-0000-000000000002",
+            "user_id=00000000-0000-0000-0000-000000000002",
             Some("same-origin"),
             "",
         ))
@@ -3025,15 +3284,15 @@ async fn cancel_without_javascript_asks_first_then_cancels() {
             .unwrap()
             .unwrap()
             .player_ids()
-            .contains(&2)
+            .contains(&uuid::Uuid::from_u128(2))
     );
 }
 
 #[tokio::test]
 async fn sign_in_without_javascript_needs_an_exact_name() {
     let pool = test_pool().await;
-    let legacy: i64 =
-        sqlx::query_scalar("INSERT INTO users (name, is_admin) VALUES ('chris', 0) RETURNING id")
+    let legacy: uuid::Uuid =
+        sqlx::query_scalar("INSERT INTO users (id,name, is_admin) VALUES (x'0000000000000000000000000000000b', 'chris', 0) RETURNING id")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -3049,13 +3308,25 @@ async fn sign_in_without_javascript_needs_an_exact_name() {
     };
     for (form, expected) in [
         // Case does not matter when only one member has the name.
-        ("member_name=ben", "user_id=2".to_owned()),
-        ("member_name=++Jamali++", "user_id=10".to_owned()),
+        (
+            "member_name=ben",
+            "user_id=00000000-0000-0000-0000-000000000002".to_owned(),
+        ),
+        (
+            "member_name=++Jamali++",
+            "user_id=00000000-0000-0000-0000-00000000000a".to_owned(),
+        ),
         // Names that differ only in case need the exact spelling.
-        ("member_name=Chris", "user_id=3".to_owned()),
+        (
+            "member_name=Chris",
+            "user_id=00000000-0000-0000-0000-000000000003".to_owned(),
+        ),
         ("member_name=chris", format!("user_id={legacy}")),
         // The selected ID wins over the typed name.
-        ("selected_user_id=4&member_name=Ben", "user_id=4".to_owned()),
+        (
+            "selected_user_id=00000000-0000-0000-0000-000000000004&member_name=Ben",
+            "user_id=00000000-0000-0000-0000-000000000004".to_owned(),
+        ),
     ] {
         let response = app
             .clone()

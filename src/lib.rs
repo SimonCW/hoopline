@@ -44,6 +44,7 @@ use sqlx::SqlitePool;
 use std::{path::Path as FsPath, time::Duration};
 use subtle::ConstantTimeEq;
 use tower_http::trace::TraceLayer;
+use uuid::Uuid;
 
 #[derive(Template)]
 #[template(path = "slots.html")]
@@ -52,7 +53,7 @@ struct SlotsTemplate {
     theme_awards: Vec<themes::Award>,
     user_selector_html: String,
     identity_refresh_html: String,
-    current_user_id: Option<i64>,
+    current_user_id: Option<Uuid>,
     current_user_is_admin: bool,
     admin_mode: bool,
     push_state: &'static str,
@@ -72,7 +73,7 @@ struct WelcomeTemplate {
 struct SlotsContentTemplate {
     lang: Language,
     identity_refresh_html: String,
-    current_user_id: Option<i64>,
+    current_user_id: Option<Uuid>,
     current_user_is_admin: bool,
     admin_mode: bool,
     push_state: &'static str,
@@ -85,7 +86,7 @@ struct SlotsContentTemplate {
 struct SlotCardTemplate {
     lang: Language,
     slot: Slot,
-    current_user_id: Option<i64>,
+    current_user_id: Option<Uuid>,
     current_user_is_admin: bool,
     admin_mode: bool,
     users: Vec<UserIdentity>,
@@ -94,7 +95,7 @@ struct SlotCardTemplate {
 
 #[derive(Deserialize)]
 struct AdminAddForm {
-    user_id: i64,
+    user_id: Uuid,
     revision: i64,
     list: RosterList,
 }
@@ -117,7 +118,7 @@ struct GameEditTemplate {
     title: &'static str,
     theme_awards: Vec<themes::Award>,
     slot: Slot,
-    user_id: i64,
+    user_id: Uuid,
 }
 
 #[derive(Deserialize)]
@@ -152,14 +153,14 @@ struct UserSelectorTemplate {
     lang: Language,
     out_of_band: bool,
     users: Vec<UserIdentity>,
-    selected_user_id: Option<i64>,
+    selected_user_id: Option<Uuid>,
     current_user_label: String,
 }
 
 #[derive(Deserialize)]
 struct UserSelectionForm {
     /// Sent by the name search after the member selects a suggestion.
-    selected_user_id: Option<i64>,
+    selected_user_id: Option<Uuid>,
     /// The typed name. Only the form without JavaScript sends it.
     member_name: Option<String>,
     new_user_name: Option<String>,
@@ -172,7 +173,7 @@ struct CancelConfirmTemplate {
     title: &'static str,
     theme_awards: Vec<themes::Award>,
     slot: Slot,
-    user_id: i64,
+    user_id: Uuid,
 }
 
 #[derive(Template)]
@@ -182,14 +183,14 @@ struct AdminLoginTemplate {
     title: &'static str,
     theme_awards: Vec<themes::Award>,
     error: String,
-    user_id: i64,
+    user_id: Uuid,
     user_name: String,
 }
 
 #[derive(Deserialize)]
 struct AdminLoginForm {
     password: String,
-    user_id: i64,
+    user_id: Uuid,
 }
 
 /// Builds the application router with a migrated `SQLite` connection pool.
@@ -612,7 +613,7 @@ async fn cancel_slot(
 async fn admin_remove_slot_user(
     State(pool): State<SqlitePool>,
     lang: Language,
-    Path((slot_id, user_id)): Path<(i64, i64)>,
+    Path((slot_id, user_id)): Path<(i64, Uuid)>,
     current_user: AdminIdentity,
     Form(form): Form<RevisionForm>,
 ) -> Result<Response, AppError> {
@@ -659,7 +660,7 @@ async fn admin_remove_slot_user(
 async fn admin_promote_waitlist_user(
     State(pool): State<SqlitePool>,
     lang: Language,
-    Path((slot_id, user_id)): Path<(i64, i64)>,
+    Path((slot_id, user_id)): Path<(i64, Uuid)>,
     current_user: AdminIdentity,
     Form(form): Form<RevisionForm>,
 ) -> Result<Response, AppError> {
@@ -729,7 +730,7 @@ async fn admin_add_slot_user(
 async fn admin_move_slot_user(
     State(pool): State<SqlitePool>,
     lang: Language,
-    Path((slot_id, user_id)): Path<(i64, i64)>,
+    Path((slot_id, user_id)): Path<(i64, Uuid)>,
     current_user: AdminIdentity,
     Form(form): Form<AdminMoveForm>,
 ) -> Result<Response, AppError> {
@@ -752,7 +753,7 @@ async fn admin_move_slot_user(
 async fn render_admin_card(
     pool: &SqlitePool,
     slot_id: i64,
-    user_id: i64,
+    user_id: Uuid,
     lang: Language,
     feedback: &str,
 ) -> Result<Response, AppError> {
@@ -826,7 +827,7 @@ async fn select_user(
         .map(str::trim)
         .filter(|name| !name.is_empty());
     let selected_user_id = if let Some(selected_user_id) = form.selected_user_id {
-        sqlx::query_scalar::<_, i64>("SELECT id FROM users WHERE id = ?")
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE id = ?")
             .bind(selected_user_id)
             .fetch_optional(&mut *tx)
             .await?
@@ -848,7 +849,8 @@ async fn select_user(
         if exists {
             return Err(AppError::BadRequest(Problem::DuplicateName));
         }
-        sqlx::query_scalar("INSERT INTO users (name, is_admin) VALUES (?, 0) RETURNING id")
+        sqlx::query_scalar("INSERT INTO users (id, name, is_admin) VALUES (?, ?, 0) RETURNING id")
+            .bind(Uuid::new_v4())
             .bind(trimmed_name)
             .fetch_one(&mut *tx)
             .await?
@@ -895,8 +897,8 @@ fn card_redirect(slot_id: i64) -> Response {
 async fn exact_member(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     name: &str,
-) -> Result<Option<i64>, sqlx::Error> {
-    let matches: Vec<(i64, String)> =
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let matches: Vec<(Uuid, String)> =
         sqlx::query_as("SELECT id, name FROM users WHERE name = ? COLLATE NOCASE ORDER BY id")
             .bind(name)
             .fetch_all(&mut **tx)
@@ -1154,7 +1156,7 @@ async fn service_worker(Extension(brand): Extension<Brand>) -> impl IntoResponse
     )
 }
 
-fn user_cookie_header_value(user_id: i64) -> Result<HeaderValue, AppError> {
+fn user_cookie_header_value(user_id: Uuid) -> Result<HeaderValue, AppError> {
     identity_cookie(&user_id.to_string(), 31_536_000)
 }
 

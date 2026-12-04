@@ -6,6 +6,7 @@ use axum::{
     http::{HeaderMap, header, request::Parts},
 };
 use sqlx::SqlitePool;
+use uuid::Uuid;
 
 use crate::{db::find_user_by_id, error::AppError, models::UserIdentity, origin, push};
 
@@ -14,7 +15,7 @@ use crate::{db::find_user_by_id, error::AppError, models::UserIdentity, origin, 
 enum DisplayedBy {
     /// HTMX sent the `X-Hoopline-User` header.
     Header,
-    /// A plain form post sent the `as` query parameter, for example `?as=7`.
+    /// A plain form post sent the `as` query parameter, for example `?as=<player-uuid>`.
     Query,
 }
 
@@ -26,7 +27,7 @@ pub(crate) struct BookingIdentity {
 }
 
 impl BookingIdentity {
-    pub(crate) fn id(&self) -> i64 {
+    pub(crate) fn id(&self) -> Uuid {
         self.user.id
     }
 
@@ -61,7 +62,7 @@ impl BookingIdentity {
             origin::check_same_origin(&parts.headers, &parts.uri, app_origin)?;
             (query_value(parts.uri.query(), "as"), DisplayedBy::Query)
         };
-        if displayed_id.and_then(|value| value.parse::<i64>().ok()) != Some(user.id) {
+        if displayed_id.and_then(|value| value.parse::<Uuid>().ok()) != Some(user.id) {
             return Err(AppError::IdentityChanged);
         }
         Ok(Self { user, displayed_by })
@@ -93,7 +94,7 @@ impl FromRequestParts<SqlitePool> for BookingIdentity {
 pub(crate) struct AdminIdentity(BookingIdentity);
 
 impl AdminIdentity {
-    pub(crate) fn id(&self) -> i64 {
+    pub(crate) fn id(&self) -> Uuid {
         self.0.id()
     }
 
@@ -145,7 +146,7 @@ pub(crate) async fn current_user_from_headers(
     Ok(None)
 }
 
-pub(crate) fn user_id_from_cookie(headers: &HeaderMap) -> Option<i64> {
+pub(crate) fn user_id_from_cookie(headers: &HeaderMap) -> Option<Uuid> {
     cookie_value(headers, "user_id")?.parse().ok()
 }
 

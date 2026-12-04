@@ -20,7 +20,7 @@ test('themes unlock from game history and remain accessible', async ({ app, page
     INSERT INTO slots (id, datetime, venue)
     SELECT 2000+n, printf('2029-12-%02dT18:00:00Z', n), 'Past court' FROM history`);
   await app.seed(`INSERT INTO bookings (slot_id, user_id, position, created_at)
-    SELECT id, 1001, 1, '2029-12-01T12:00:00Z' FROM slots WHERE id BETWEEN 2001 AND 2020`);
+    SELECT id, x'000000000000000000000000000003e9', 1, '2029-12-01T12:00:00Z' FROM slots WHERE id BETWEEN 2001 AND 2020`);
   await app.restart('2030-01-07T12:00:00Z');
 
   await page.reload();
@@ -60,7 +60,7 @@ test('themes unlock from game history and remain accessible', async ({ app, page
   await page.getByLabel(/^Sprache/).selectOption('en');
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   await page.waitForLoadState('domcontentloaded');
-  await page.context().addCookies([{ name: 'user_id', value: '1002', url: app.baseURL }]);
+  await page.context().addCookies([{ name: 'user_id', value: '00000000-0000-0000-0000-0000000003ea', url: app.baseURL }]);
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(picker.locator('option')).toHaveCount(2);
   await expect(page.locator('html')).not.toHaveAttribute('data-theme', 'germany');
@@ -346,7 +346,7 @@ test('a focus refresh during an older response is not lost', async ({ page, base
   });
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await capture;
-  await page.context().addCookies([{ name: 'user_id', value: '2', url: baseURL }]);
+  await page.context().addCookies([{ name: 'user_id', value: '00000000-0000-0000-0000-000000000002', url: baseURL }]);
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   release();
   await expect(page.locator('.identity-name')).toHaveText('Ben');
@@ -516,7 +516,7 @@ test('name selection submits the selected ID and editing clears it', async ({ pa
   await page.getByRole('combobox', { name: 'Your name' }).fill('Ben');
   await page.getByRole('option', { name: 'Ben', exact: true }).click();
   const selected = page.locator('#selected-user-id');
-  await expect(selected).toHaveValue('2');
+  await expect(selected).toHaveValue('00000000-0000-0000-0000-000000000002');
   await expect(selected).toBeEnabled();
   await page.getByRole('combobox', { name: 'Your name' }).fill('Alex');
   await expect(selected).toBeDisabled();
@@ -528,9 +528,9 @@ test('name selection submits the selected ID and editing clears it', async ({ pa
   await page.getByRole('option', { name: 'Alex', exact: true }).click();
   const request = page.waitForRequest(request => request.url().endsWith('/users/select') && request.method() === 'POST');
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
-  expect(new URLSearchParams((await request).postData()).get('selected_user_id')).toBe('1');
+  expect(new URLSearchParams((await request).postData()).get('selected_user_id')).toBe('00000000-0000-0000-0000-000000000001');
   await expect(page.locator('.identity-name')).toHaveText('Alex');
-  expect((await page.context().cookies()).find(cookie => cookie.name === 'user_id').value).toBe('1');
+  expect((await page.context().cookies()).find(cookie => cookie.name === 'user_id').value).toBe('00000000-0000-0000-0000-000000000001');
 });
 
 test('a failed refresh restores booking controls and shows a visible error', async ({ page }) => {

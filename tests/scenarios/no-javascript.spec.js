@@ -4,8 +4,8 @@ import { test, expect } from './fixtures.js';
 test.use({ javaScriptEnabled: false });
 
 const bookings = (app, userId) => app.query(
-  'SELECT slot_id, is_waitlist FROM bookings WHERE user_id = ? ORDER BY slot_id',
-  [userId],
+  'SELECT slot_id, is_waitlist FROM bookings WHERE hex(user_id) = ? ORDER BY slot_id',
+  [userId.toString(16).padStart(32, '0').toUpperCase()],
 );
 
 test('a member signs in by exact name, books, and cancels through the confirmation page', async ({ app, page }) => {
@@ -57,7 +57,7 @@ test('a member signs in by exact name, books, and cancels through the confirmati
   await expect(page.locator('#slot-1').getByTestId('booking-status')).toHaveText('15 spots left');
   expect(await bookings(app, 1001)).toEqual([]);
   const history = await app.query(
-    "SELECT kind FROM activity_log WHERE subject_user_id = 1001 ORDER BY id",
+    "SELECT kind FROM activity_log WHERE subject_user_id = x'000000000000000000000000000003e9' ORDER BY id",
   );
   expect(history.map(row => row.kind)).toEqual(['booking.signed_up', 'booking.cancelled']);
 });

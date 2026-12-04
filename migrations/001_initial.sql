@@ -1,10 +1,7 @@
--- Complete schema for a new database.
--- The earlier migrations 001-019 were squashed into this file on 2026-12-03.
--- A database created by those migrations cannot be used with this version.
--- Column order matches the old schema, because some queries insert by position.
+-- Fresh database baseline. Existing installations must reset their database.
 
 CREATE TABLE users (
-    id INTEGER PRIMARY KEY,
+    id BLOB PRIMARY KEY NOT NULL CHECK (typeof(id) = 'blob' AND length(id) = 16),
     name TEXT NOT NULL UNIQUE,
     is_admin INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -52,7 +49,7 @@ CREATE INDEX slots_pending_theme_progress ON slots(julianday(datetime))
 CREATE TABLE bookings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     slot_id INTEGER NOT NULL REFERENCES slots(id),
-    user_id INTEGER NOT NULL REFERENCES users(id),
+    user_id BLOB NOT NULL REFERENCES users(id),
     position INTEGER NOT NULL,
     is_waitlist INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -73,12 +70,12 @@ CREATE TABLE schedule_settings (
 
 CREATE TABLE admin_sessions (
     token TEXT PRIMARY KEY,
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    user_id BLOB NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     expires_at INTEGER NOT NULL
 );
 
 CREATE TABLE admin_login_failures (
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    user_id BLOB NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     attempted_at INTEGER NOT NULL
 );
 
@@ -92,9 +89,9 @@ CREATE TABLE activity_log (
     occurred_at TEXT NOT NULL,
     occurred_local_date TEXT NOT NULL,
     kind TEXT NOT NULL,
-    actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    actor_user_id BLOB REFERENCES users(id) ON DELETE SET NULL,
     actor_name TEXT NOT NULL,
-    subject_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    subject_user_id BLOB REFERENCES users(id) ON DELETE SET NULL,
     subject_name TEXT NOT NULL,
     slot_id INTEGER REFERENCES slots(id) ON DELETE SET NULL,
     slot_starts_at TEXT,
@@ -114,7 +111,7 @@ CREATE INDEX activity_log_kind_time ON activity_log(kind, occurred_at, id);
 CREATE TABLE push_devices (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     token_hash BLOB NOT NULL UNIQUE,
-    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    user_id BLOB REFERENCES users(id) ON DELETE SET NULL,
     endpoint TEXT UNIQUE,
     p256dh TEXT,
     auth TEXT,
@@ -135,7 +132,7 @@ CREATE TABLE push_jobs (
     kind TEXT NOT NULL CHECK (kind IN ('waitlist_promoted', 'test')),
     device_id INTEGER NOT NULL REFERENCES push_devices(id) ON DELETE CASCADE,
     generation INTEGER NOT NULL,
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    user_id BLOB NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     booking_id INTEGER REFERENCES bookings(id) ON DELETE CASCADE,
     created_at INTEGER NOT NULL,
     next_attempt_at INTEGER NOT NULL,
@@ -156,12 +153,12 @@ CREATE UNIQUE INDEX push_jobs_promotion ON push_jobs(booking_id, device_id, kind
 CREATE INDEX push_jobs_due ON push_jobs(status, next_attempt_at);
 
 CREATE TABLE theme_progress (
-    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    user_id BLOB PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     qualifying_games INTEGER NOT NULL CHECK (qualifying_games > 0)
 );
 
 CREATE TABLE theme_unlocks (
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    user_id BLOB NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     theme TEXT NOT NULL,
     activity_id INTEGER NOT NULL REFERENCES activity_log(id),
     PRIMARY KEY (user_id, theme)
@@ -171,7 +168,7 @@ CREATE TABLE theme_unlocks (
 INSERT INTO slot_schedules
     (id, weekday, time_local, venue, max_players, max_waitlist, is_active, map_url, duration_minutes)
 VALUES
-    (1, 1, '20:00', 'Ceci 2', 15, 5, 1, '', 120),
+    (1, 1, '20:00', 'Ceci 2', 15, 5, 1, 'https://maps.app.goo.gl/zeZXyWr8bHDot9Qg6', 120),
     (2, 2, '20:00', 'Ceci', 15, 5, 1,
         'https://www.google.com/maps/search/?api=1&query=Ceciliengymnasium+Halle+1%2C+Niederm%C3%BChlenkamp+5%2C+33604+Bielefeld',
         105),

@@ -74,7 +74,7 @@ test.describe('admin session boundary', () => {
     const attemptedAt = Date.parse(scenarioNow) / 1000;
     await app.seed(
       `INSERT INTO admin_login_failures (user_id, attempted_at)
-       VALUES (1003, ?), (1003, ?), (1003, ?), (1003, ?), (1003, ?)`,
+       VALUES (x'000000000000000000000000000003eb', ?), (x'000000000000000000000000000003eb', ?), (x'000000000000000000000000000003eb', ?), (x'000000000000000000000000000003eb', ?), (x'000000000000000000000000000003eb', ?)`,
       Array(5).fill(attemptedAt),
     );
     const admin = await app.newActor('Scenario Admin');
@@ -83,7 +83,7 @@ test.describe('admin session boundary', () => {
     await admin.page.getByLabel('Password', { exact: true }).fill('admin');
     await admin.page.getByRole('button', { name: 'Enter admin UI' }).click();
     await expect(admin.page.getByRole('alert')).toHaveText('Too many attempts for this member. Try again in 15 minutes.');
-    expect(await app.query('SELECT count(*) AS count FROM admin_login_failures WHERE user_id = 1003'))
+    expect(await app.query("SELECT count(*) AS count FROM admin_login_failures WHERE user_id = x'000000000000000000000000000003eb'"))
       .toEqual([{ count: 5 }]);
     expect((await admin.context.cookies()).find(cookie => cookie.name === 'admin_session')).toBeUndefined();
 
@@ -91,7 +91,7 @@ test.describe('admin session boundary', () => {
     await admin.page.getByLabel('Password', { exact: true }).fill('admin');
     await admin.page.getByRole('button', { name: 'Enter admin UI' }).click();
     await expect(admin.page.getByRole('link', { name: 'Edit this game' })).toBeVisible();
-    expect(await app.query('SELECT count(*) AS count FROM admin_login_failures WHERE user_id = 1003'))
+    expect(await app.query("SELECT count(*) AS count FROM admin_login_failures WHERE user_id = x'000000000000000000000000000003eb'"))
       .toEqual([{ count: 0 }]);
     expect((await admin.context.cookies()).find(cookie => cookie.name === 'admin_session')).toBeDefined();
   });
@@ -117,7 +117,7 @@ test.describe('game start boundary and RFC3339 offset', () => {
     await member.card.getByRole('button', { name: 'Sign Up', exact: true }).click();
     expect((await response).status()).toBe(400);
     await expect(member.card.getByRole('alert')).toContainText('This slot has started');
-    expect(await app.query('SELECT count(*) AS count FROM bookings WHERE slot_id = ? AND user_id = 1001', [scenarioSlotId]))
+    expect(await app.query("SELECT count(*) AS count FROM bookings WHERE slot_id = ? AND user_id = x'000000000000000000000000000003e9'", [scenarioSlotId]))
       .toEqual([{ count: 0 }]);
     await member.page.reload();
     await expect(member.card.getByText('This game has started. Signups are closed.', { exact: true })).toBeVisible();

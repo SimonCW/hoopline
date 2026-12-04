@@ -39,7 +39,7 @@ async function addThroughSearch(card, name, list) {
 
 test('admin mode adds and reorders waitlisted members', async ({ page, context, baseURL }) => {
   const names = await createMembers(page, 2);
-  await context.addCookies([{ name: 'user_id', value: '1', url: baseURL }]);
+  await context.addCookies([{ name: 'user_id', value: '00000000-0000-0000-0000-000000000001', url: baseURL }]);
   await enterAdmin(page);
   await expect(page.getByText('Admin mode', { exact: true }).last()).toBeVisible();
   const card = page.getByTestId('slot-card').first();
@@ -63,7 +63,7 @@ test('admin mode adds and reorders waitlisted members', async ({ page, context, 
 
 test('admin adds a member through the name search', async ({ page, context, baseURL }) => {
   const names = await createMembers(page, 2);
-  await context.addCookies([{ name: 'user_id', value: '1', url: baseURL }]);
+  await context.addCookies([{ name: 'user_id', value: '00000000-0000-0000-0000-000000000001', url: baseURL }]);
   await enterAdmin(page);
   const cards = page.getByTestId('slot-card');
   // One combobox per card, each with its own IDs.
@@ -87,7 +87,7 @@ test('admin adds a member through the name search', async ({ page, context, base
   await card.getByRole('option', { name: names[0] }).click();
   await expect(card.getByRole('status').filter({ hasText: `${names[0]} selected` })).toBeVisible();
   const memberId = await card.locator('input[type="hidden"][name="user_id"]').inputValue();
-  expect(memberId).toMatch(/^\d+$/);
+  expect(memberId).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
   await card.locator('select[name="list"]').selectOption('players');
   await card.getByRole('button', { name: 'Add member' }).click();
   await expect(card.locator('[data-feedback]')).toHaveText('Member added.');
@@ -108,7 +108,7 @@ test('admin adds a member through the name search', async ({ page, context, base
 });
 
 test('admin can edit a game and the recurring release setting', async ({ page, context, baseURL }) => {
-  await context.addCookies([{ name: 'user_id', value: '1', url: baseURL }]);
+  await context.addCookies([{ name: 'user_id', value: '00000000-0000-0000-0000-000000000001', url: baseURL }]);
   await enterAdmin(page);
   await page.getByRole('link', { name: 'Edit this game' }).first().click();
   const venue = page.getByLabel('Location');
@@ -154,7 +154,7 @@ test('admin can edit a game and the recurring release setting', async ({ page, c
 });
 
 test('admin generates open games from the schedule page', async ({ page, context, baseURL }) => {
-  await context.addCookies([{ name: 'user_id', value: '1', url: baseURL }]);
+  await context.addCookies([{ name: 'user_id', value: '00000000-0000-0000-0000-000000000001', url: baseURL }]);
   await enterAdmin(page);
   await expect(page.getByRole('button', { name: 'Generate open games' })).toHaveCount(0);
   await page.getByRole('link', { name: 'Edit recurring schedule' }).click();
@@ -176,7 +176,7 @@ test('admin generates open games from the schedule page', async ({ page, context
 });
 
 test('password controls admin access and leave keeps the member', async ({ page, context, baseURL }) => {
-  await context.addCookies([{ name: 'user_id', value: '2', url: baseURL }]);
+  await context.addCookies([{ name: 'user_id', value: '00000000-0000-0000-0000-000000000002', url: baseURL }]);
   await page.goto('/slots');
   await expect(page.getByText('Admin mode', { exact: true })).toHaveCount(0);
   await page.getByRole('link', { name: 'Admin UI' }).click();
@@ -199,7 +199,7 @@ test('password controls admin access and leave keeps the member', async ({ page,
 
 test('members find Admin UI in the footer and admins see Leave Admin at the top', async ({ page, context, baseURL }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await context.addCookies([{ name: 'user_id', value: '1', url: baseURL }]);
+  await context.addCookies([{ name: 'user_id', value: '00000000-0000-0000-0000-000000000001', url: baseURL }]);
   await page.goto('/slots');
   const adminLink = page.getByRole('link', { name: 'Admin UI' });
   await expect(adminLink).toHaveCount(1);
@@ -219,9 +219,9 @@ test('members find Admin UI in the footer and admins see Leave Admin at the top'
 });
 
 test('a stale password form cannot change the newly selected member', async ({ page, context, baseURL }) => {
-  await context.addCookies([{ name: 'user_id', value: '1', url: baseURL }]);
+  await context.addCookies([{ name: 'user_id', value: '00000000-0000-0000-0000-000000000001', url: baseURL }]);
   await page.goto('/admin/login');
-  await context.addCookies([{ name: 'user_id', value: '2', url: baseURL }]);
+  await context.addCookies([{ name: 'user_id', value: '00000000-0000-0000-0000-000000000002', url: baseURL }]);
   await page.getByLabel('Password').fill('admin');
   await page.getByRole('button', { name: 'Enter admin UI' }).click();
   await expect(page.getByText('Your selected name changed. Refresh slots before booking.')).toBeVisible();
@@ -245,6 +245,6 @@ test('failed attempts for one member do not lock another out', async ({ page, co
   await page.getByLabel('Password').fill('admin');
   await page.getByRole('button', { name: 'Enter admin UI' }).click();
   await expect(page.getByText(/Too many attempts for this member/)).toBeVisible();
-  await context.addCookies([{ name: 'user_id', value: '2', url: baseURL }]);
+  await context.addCookies([{ name: 'user_id', value: '00000000-0000-0000-0000-000000000002', url: baseURL }]);
   await enterAdmin(page);
 });

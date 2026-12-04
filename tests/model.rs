@@ -17,6 +17,10 @@ use sqlx::{Row, SqlitePool};
 use tower::ServiceExt;
 
 const USER_COUNT: i64 = 8;
+fn fixture_id(user: i64) -> uuid::Uuid {
+    uuid::Uuid::from_u128(user.try_into().unwrap())
+}
+
 const SLOT_ID: i64 = 1;
 
 #[derive(Clone, Copy, Debug)]
@@ -197,11 +201,15 @@ impl Model {
 async fn execute(pool: &SqlitePool, step: Step, revision: i64) -> Outcome {
     let (path, fields) = match step.action {
         Action::Signup(user) => {
-            return Outcome::Signup(db::signup_for_slot(pool, SLOT_ID, user).await.unwrap());
+            return Outcome::Signup(
+                db::signup_for_slot(pool, SLOT_ID, fixture_id(user))
+                    .await
+                    .unwrap(),
+            );
         }
         Action::Cancel(user) => {
             return Outcome::Cancel(
-                db::cancel_booking_for_slot(pool, SLOT_ID, user)
+                db::cancel_booking_for_slot(pool, SLOT_ID, fixture_id(user))
                     .await
                     .unwrap(),
             );
@@ -209,16 +217,23 @@ async fn execute(pool: &SqlitePool, step: Step, revision: i64) -> Outcome {
         Action::Add { user, waitlist } => (
             "/admin/slots/1/add".to_owned(),
             format!(
-                "user_id={user}&list={}",
+                "user_id={}&list={}",
+                fixture_id(user),
                 if waitlist { "waitlist" } else { "players" }
             ),
         ),
         Action::Move { user, up } => (
-            format!("/admin/slots/1/move/{user}"),
+            format!("/admin/slots/1/move/{}", fixture_id(user)),
             format!("direction={}", if up { "up" } else { "down" }),
         ),
-        Action::Remove(user) => (format!("/admin/slots/1/remove/{user}"), String::new()),
-        Action::Promote(user) => (format!("/admin/slots/1/promote/{user}"), String::new()),
+        Action::Remove(user) => (
+            format!("/admin/slots/1/remove/{}", fixture_id(user)),
+            String::new(),
+        ),
+        Action::Promote(user) => (
+            format!("/admin/slots/1/promote/{}", fixture_id(user)),
+            String::new(),
+        ),
     };
     let revision = if step.stale { revision - 1 } else { revision };
     let response = app_with_pool(pool.clone())
@@ -226,8 +241,11 @@ async fn execute(pool: &SqlitePool, step: Step, revision: i64) -> Outcome {
             Request::builder()
                 .method("POST")
                 .uri(path)
-                .header(header::COOKIE, "user_id=1; admin_session=model-session")
-                .header("x-hoopline-user", "1")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000001; admin_session=model-session",
+                )
+                .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::from(format!("revision={revision}&{fields}")))
                 .unwrap(),
@@ -239,8 +257,26 @@ async fn execute(pool: &SqlitePool, step: Step, revision: i64) -> Outcome {
 
 async fn check_roster(pool: &SqlitePool, model: &Model, context: &str) {
     let slot = db::find_slot(pool, SLOT_ID).await.unwrap().unwrap();
-    assert_eq!(slot.player_ids(), model.players, "{context}");
-    assert_eq!(slot.waitlist_ids(), model.waitlist, "{context}");
+    assert_eq!(
+        slot.player_ids(),
+        model
+            .players
+            .iter()
+            .copied()
+            .map(fixture_id)
+            .collect::<Vec<_>>(),
+        "{context}"
+    );
+    assert_eq!(
+        slot.waitlist_ids(),
+        model
+            .waitlist
+            .iter()
+            .copied()
+            .map(fixture_id)
+            .collect::<Vec<_>>(),
+        "{context}"
+    );
     assert_eq!(slot.revision, model.revision, "{context}");
     assert_eq!(slot.max_players, model.max_players, "{context}");
     assert_eq!(slot.max_waitlist, model.max_waitlist, "{context}");
@@ -278,7 +314,11 @@ async fn check_roster(pool: &SqlitePool, model: &Model, context: &str) {
         } else {
             &model.waitlist
         };
-        assert_eq!(row.get::<i64, _>("user_id"), expected[index], "{context}");
+        assert_eq!(
+            row.get::<uuid::Uuid, _>("user_id"),
+            fixture_id(expected[index]),
+            "{context}"
+        );
     }
 }
 
@@ -290,15 +330,18 @@ async fn scenario(max_players: usize, max_waitlist: usize, steps: &[Step]) {
     );
     let pool = db::init_pool(&url).await.unwrap();
     for user in 1..=USER_COUNT {
-        db::create_user(&pool, &format!("Member {user}"))
+        sqlx::query("INSERT INTO users (id,name) VALUES (?,?)")
+            .bind(fixture_id(user))
+            .bind(format!("Member {user}"))
+            .execute(&pool)
             .await
             .unwrap();
     }
-    sqlx::query("UPDATE users SET is_admin = 1 WHERE id = 1")
+    sqlx::query("UPDATE users SET is_admin = 1 WHERE id = x'00000000000000000000000000000001'")
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO admin_sessions VALUES ('model-session', 1, unixepoch() + 3600)")
+    sqlx::query("INSERT INTO admin_sessions VALUES ('model-session', x'00000000000000000000000000000001', unixepoch() + 3600)")
         .execute(&pool)
         .await
         .unwrap();

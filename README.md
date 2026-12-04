@@ -65,7 +65,7 @@ Press `q` in Bacon to stop it.
 - On the first visit, enter your name before seeing the booking overview. Fuzzy suggestions support partial names and small spelling errors. Select your existing name, or explicitly add a new member.
 - Select a suggestion before continuing. The app submits the selected member ID, not the search text. Editing the text clears the selection. Existing names cannot sign in through the new-member form.
 - Without JavaScript, there are no suggestions. Type your name exactly as it is saved. The case of the letters A–Z does not matter, as in the duplicate check for new members; other letters, such as umlauts, must match exactly. If two names differ only in case, only the exact spelling matches. Otherwise the app asks for the exact name or **Add a new member**. When the form sends both a selected ID and a typed name, the ID wins.
-- The app remembers your user ID for one year in an `HttpOnly`, `SameSite=Lax` cookie. Returning visitors go straight to the overview. Names and booking details are not stored in the cookie.
+- The app remembers your player UUID for one year in an `HttpOnly`, `SameSite=Lax` cookie. Returning visitors go straight to the overview. Names and booking details are not stored in the cookie.
 - Use **Log out** at the top right if you selected the wrong name or use a shared device. This clears the cookie, not your bookings. Name selection is not authentication.
 - Each game card shows one status line: free spots ("10 spots left"), a full player list with waitlist room ("Full · waitlist 2/5"), both lists full, your confirmed booking, your waitlist position, or a started game. A thin bar shows how full the player list is; it changes style when the list is full.
 - Expand **Who's playing?** to see the player list and ordered waitlist.
@@ -262,7 +262,7 @@ For a fair ranking, also include members with zero cancellations. Define a
 minimum number of games and a reporting period. Admin removals are not member
 cancellations. Keep those rules in the future feature, not in the stored events.
 
-This query lists all removals of one member, with the actor. Bind the member ID
+This query lists all removals of one member, with the actor. Bind the 16 UUID bytes
 to `?`. A row where the actor is the member is their own cancellation:
 
 <!-- readme-query: member-removals -->
@@ -293,7 +293,7 @@ just test-all
 
 `src/identity.rs` provides private-field `BookingIdentity` and `AdminIdentity` extractors. Booking handlers require a validated `BookingIdentity`. Admin handlers also require a valid, member-bound admin session through `AdminIdentity`.
 
-HTMX sends the rendered member ID in `X-Hoopline-User`. A plain form post (without JavaScript) cannot send headers, so the form action carries the same ID as a query parameter, for example `POST /slots/12/signup?as=7`. The extractor checks this numeric ID against the current cookie and database record before the handler runs. Missing or mismatched IDs return HTTP 409 with a refresh instruction. This prevents stale-page mistakes; it is not authentication and not a CSRF token. Direct API clients must send the header or the query parameter with booking actions. HTMX requests receive the updated card; plain posts receive HTTP 303 to `/slots#slot-<id>`.
+HTMX sends the rendered member ID in `X-Hoopline-User`. A plain form post (without JavaScript) cannot send headers, so the form action carries the same ID as a query parameter, for example `POST /slots/12/signup?as=<player-uuid>`. The extractor checks this UUID against the current cookie and database record before the handler runs. Missing or mismatched IDs return HTTP 409 with a refresh instruction. This prevents stale-page mistakes; it is not authentication and not a CSRF token. Direct API clients must send the header or the query parameter with booking actions. HTMX requests receive the updated card; plain posts receive HTTP 303 to `/slots#slot-<id>`.
 
 `SameSite=Lax` cookies do not stop other apps on the same site (for example, other `*.hostim.app` apps). Requests with the `X-Hoopline-User` or `HX-Request` header are safe from such pages: a cross-origin page can send custom headers only after a CORS preflight, and the app never allows one. Every state-changing plain form post must therefore be same-origin. This covers every plain post without exceptions: booking, cancellation, the admin roster forms, **Generate open games**, name selection, **Log out**, **Leave Admin**, admin login, and the language form (`src/origin.rs`). Admin login needs the check too: otherwise a same-site page could post wrong passwords for each member and start the 15-minute lockout for the real admins. The app accepts such a post only when the browser marks it `Sec-Fetch-Site: same-origin`. Without that header, the `Origin` header must match the request host (the `Host` header, or the URI authority for HTTP/2) or the app origin from `APP_ORIGIN` (or Hostim's `BUILTIN_DOMAIN`). The app reads that origin only when push is enabled; with push disabled, `Origin` must match the request host. Other plain posts receive HTTP 403.
 
@@ -349,7 +349,7 @@ Container startup uses a root entrypoint only to validate/fix `/data` permission
 ### Database schema
 
 The app applies the SQLx migrations in `migrations/` at startup. On
-2026-12-03, the earlier migrations were squashed into one
+2026-12-04, the earlier migrations were squashed into one
 `migrations/001_initial.sql`. It creates the complete schema and these
 recurring schedules, each with 15 places and 5 waitlist places:
 
@@ -359,8 +359,7 @@ recurring schedules, each with 15 places and 5 waitlist places:
 | Tuesday | 20:00 | Ceci | 105 minutes |
 | Thursday | 20:00 | Diesterweg | 120 minutes |
 
-The Ceci and Diesterweg schedules have a map link. The Ceci 2 schedule has no
-map link. A new database has no members, games, or bookings. Admins can change
+Each schedule has a map link. Player IDs are random UUIDs. A new database has no members, games, or bookings. Admins can change
 the schedules and map links on the schedule page.
 
 A database created by the old migrations cannot be used with this version.
@@ -378,7 +377,7 @@ To reset a production database:
 
 A backup made before the squash has the old schema. This version cannot open
 it. To restore it, deploy a release built from a commit before the squash, for
-example `64e5991`, and restore the backup there.
+example `e5d144f` for the preceding two-migration schema, and restore the backup there.
 
 Add schema changes as new migrations (`002_...`). Do not change an applied
 migration.
@@ -403,7 +402,7 @@ Hoopline leaves the journal mode unchanged. New file databases use SQLite's defa
 Hostim archives the volume once per day at 18:27 UTC. The archive is a file copy, not a snapshot. Thus, the archived `hoopline.db` can be torn. To make sure that each archive contains a consistent database, the app writes its own copies:
 
 - **Where:** in the `backups` directory next to the database file. In production, this is `/data/backups`.
-- **When:** one copy for each two-hour UTC period. Periods start at even UTC hours. The name is `hoopline-YYYY-MM-DDTHH.db`, with the UTC date and start hour of the period, for example `hoopline-2026-12-03T18.db`. The app checks every minute. It writes the copy for the current period when the copy is missing, also directly after a start. Thus, the 18:00 copy exists before the 18:27 archive.
+- **When:** one copy for each two-hour UTC period. Periods start at even UTC hours. The name is `hoopline-YYYY-MM-DDTHH.db`, with the UTC date and start hour of the period, for example `hoopline-2026-12-04T18.db`. The app checks every minute. It writes the copy for the current period when the copy is missing, also directly after a start. Thus, the 18:00 copy exists before the 18:27 archive.
 - **Retention:** the app keeps the newest 8 copies (16 hours). It deletes only older files with this exact name pattern. It also deletes its own temporary files that are older than one day. It does not delete other files in the directory. Retention is best effort: if it cannot delete a file, it continues with the next file and logs one `database backup retention could not remove` line. The copy is still valid. A copy with a period after the current period stays and does not count toward the 8 copies. The app logs a warning with its name. Check the clock and delete the file by hand.
 - **Disabled copies:** the app writes no copies for a memory database (`sqlite::memory:`), for a `file:` URI filename, or for a database URL that it cannot parse. It logs one `database backups disabled` line at start.
 - **Permissions:** the container entrypoint creates `/data/backups` and gives it to `appuser`. If `appuser` cannot write to it, the entrypoint prints a warning and the app starts. Only the copies fail.
