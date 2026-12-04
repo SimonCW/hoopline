@@ -107,6 +107,20 @@ async fn language_form_redirects_only_to_safe_app_pages() {
         ("/slots?page=2", "/slots?page=2"),
         ("/slots?page=2#slot-23", "/slots?page=2#slot-23"),
         ("/admin/slots/1/edit", "/admin/slots/1/edit"),
+        ("/admin/members", "/admin/members"),
+        (
+            "/admin/members/00000000-0000-0000-0000-000000000002",
+            "/admin/members/00000000-0000-0000-0000-000000000002",
+        ),
+        (
+            "/admin/members/00000000-0000-0000-0000-000000000002/delete",
+            "/admin/members/00000000-0000-0000-0000-000000000002/delete",
+        ),
+        ("/admin/members/not-a-member", "/"),
+        (
+            "/admin/members/00000000-0000-0000-0000-000000000002/rename",
+            "/",
+        ),
         ("https://example.com/slots", "/"),
         ("//example.com/slots", "/"),
         ("/slots\\@example.com", "/"),
@@ -3632,4 +3646,656 @@ async fn generation_report_in_the_url_shows_only_typed_values() {
     // A count that is not a small number shows no report.
     let page = schedule_after_redirect(&app, "/admin/schedule?created=99999999999").await;
     assert!(!page.contains("generation-result"), "{page}");
+}
+
+const RENAME_ADMIN: &str =
+    "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session";
+
+/// Builds an HTMX rename request from the member in `cookie`.
+fn rename_request(cookie: &str, displayed: Uuid, member: Uuid, name: &str) -> Request<Body> {
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("name", name)
+        .finish();
+    Request::post(format!("/admin/members/{member}/rename"))
+        .header(header::COOKIE, cookie)
+        .header("hx-request", "true")
+        .header("x-hoopline-user", displayed.to_string())
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+/// Builds the plain delete post that the confirmation page sends.
+fn delete_request(cookie: &str, displayed: Uuid, member: Uuid) -> Request<Body> {
+    Request::post(format!("/admin/members/{member}/delete?as={displayed}"))
+        .header(header::COOKIE, cookie)
+        .header("sec-fetch-site", "same-origin")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::empty())
+        .unwrap()
+}
+
+fn admin_get(uri: &str) -> Request<Body> {
+    Request::get(uri)
+        .header(header::COOKIE, RENAME_ADMIN)
+        .body(Body::empty())
+        .unwrap()
+}
+
+async fn member_name(pool: &sqlx::SqlitePool, id: Uuid) -> String {
+    sqlx::query_scalar("SELECT name FROM users WHERE id = ?")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn count(pool: &sqlx::SqlitePool, sql: &str) -> i64 {
+    sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
+}
+
+#[tokio::test]
+async fn admin_member_pages_link_list_member_and_confirmation() {
+    let app = app_with_pool(test_pool().await);
+    let slots = response_body_string(app.clone().oneshot(admin_get("/slots")).await.unwrap()).await;
+    assert!(slots.contains(r#"href="/admin/members">Manage members</a>"#));
+
+    let list = app
+        .clone()
+        .oneshot(admin_get("/admin/members"))
+        .await
+        .unwrap();
+    assert_eq!(list.status(), StatusCode::OK);
+    let list = response_body_string(list).await;
+    assert!(list.contains(r#"href="/admin/members/00000000-0000-0000-0000-000000000002">Ben</a>"#));
+    assert!(list.contains("Alex</a> (you)"));
+
+    let member = response_body_string(
+        app.clone()
+            .oneshot(admin_get(
+                "/admin/members/00000000-0000-0000-0000-000000000002",
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(member.contains(r#"<h1 id="member-title" class="member-name">Ben</h1>"#));
+    assert!(member.contains("Bookings for upcoming games: 3"));
+    assert!(member.contains(r#"value="Ben""#));
+    assert!(member.contains(
+        r#"href="/admin/members/00000000-0000-0000-0000-000000000002/delete">Delete Ben</a>"#
+    ));
+
+    let own = response_body_string(
+        app.clone()
+            .oneshot(admin_get(
+                "/admin/members/00000000-0000-0000-0000-000000000001",
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(own.contains("You cannot delete yourself."));
+    assert!(!own.contains("/delete\""));
+
+    let confirm = app
+        .clone()
+        .oneshot(admin_get(
+            "/admin/members/00000000-0000-0000-0000-000000000002/delete",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(confirm.status(), StatusCode::OK);
+    let confirm = response_body_string(confirm).await;
+    assert!(confirm.contains("Delete Ben?"));
+    assert!(confirm.contains(
+        r#"action="/admin/members/00000000-0000-0000-0000-000000000002/delete?as=00000000-0000-0000-0000-000000000001""#
+    ));
+    assert!(confirm.contains("Keep member"));
+
+    let own_confirm = app
+        .clone()
+        .oneshot(admin_get(
+            "/admin/members/00000000-0000-0000-0000-000000000001/delete",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(own_confirm.status(), StatusCode::BAD_REQUEST);
+
+    // The pages need an admin session.
+    for uri in [
+        "/admin/members",
+        "/admin/members/00000000-0000-0000-0000-000000000002",
+        "/admin/members/00000000-0000-0000-0000-000000000002/delete",
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get(uri)
+                    .header(
+                        header::COOKIE,
+                        "user_id=00000000-0000-0000-0000-000000000002",
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn admin_renames_member_and_keeps_bookings() {
+    let pool = test_pool().await;
+    let app = app_with_pool(pool.clone());
+    let response = app
+        .clone()
+        .oneshot(rename_request(
+            RENAME_ADMIN,
+            player(1),
+            player(2),
+            "  Ben W  ",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["hx-redirect"],
+        "/admin/members/00000000-0000-0000-0000-000000000002?renamed=1"
+    );
+    assert_eq!(member_name(&pool, player(2)).await, "Ben W");
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM bookings WHERE user_id = x'00000000000000000000000000000002'"
+        )
+        .await,
+        3
+    );
+    let log = sqlx::query(
+        "SELECT actor_user_id, subject_user_id, subject_name, slot_id, details FROM activity_log
+         WHERE kind = 'admin.member_renamed'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(log.get::<Uuid, _>("actor_user_id"), player(1));
+    assert_eq!(log.get::<Uuid, _>("subject_user_id"), player(2));
+    assert_eq!(log.get::<String, _>("subject_name"), "Ben W");
+    assert_eq!(log.get::<Option<i64>, _>("slot_id"), None);
+    let details: serde_json::Value =
+        serde_json::from_str(&log.get::<String, _>("details")).unwrap();
+    assert_eq!(
+        details,
+        serde_json::json!({"old_name": "Ben", "new_name": "Ben W"})
+    );
+
+    // The roster reads the name through the member ID.
+    let page = app.clone().oneshot(admin_get("/slots")).await.unwrap();
+    assert!(response_body_string(page).await.contains("Ben W"));
+
+    // A change of case only is allowed for the same member.
+    let response = app
+        .clone()
+        .oneshot(rename_request(RENAME_ADMIN, player(1), player(2), "ben w"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(member_name(&pool, player(2)).await, "ben w");
+
+    // The same name again changes and logs nothing.
+    let response = app
+        .clone()
+        .oneshot(rename_request(RENAME_ADMIN, player(1), player(2), "ben w"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM activity_log WHERE kind = 'admin.member_renamed'"
+        )
+        .await,
+        2
+    );
+
+    let page = app
+        .oneshot(admin_get(
+            "/admin/members/00000000-0000-0000-0000-000000000002?renamed=1",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    let page = response_body_string(page).await;
+    assert!(page.contains("The name is saved."));
+    assert!(page.contains(">ben w</h1>"));
+}
+
+#[tokio::test]
+async fn admin_rename_rejects_bad_names_and_members() {
+    let pool = test_pool().await;
+    let app = app_with_pool(pool.clone());
+    for (name, message) in [
+        ("CHRIS", "Another member already has this name."),
+        ("   ", "Enter a name with 1 to 64 characters."),
+        ("Ben\u{200B}", "Enter a name with 1 to 64 characters."),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(rename_request(RENAME_ADMIN, player(1), player(2), name))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{name}");
+        assert!(
+            response_body_string(response).await.contains(message),
+            "{name}"
+        );
+    }
+    let response = app
+        .clone()
+        .oneshot(rename_request(
+            RENAME_ADMIN,
+            player(1),
+            player(99),
+            "Nobody",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    // A member without an admin session cannot rename.
+    let response = app
+        .oneshot(rename_request(
+            "user_id=00000000-0000-0000-0000-000000000003",
+            player(3),
+            player(3),
+            "Chris W",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(member_name(&pool, player(2)).await, "Ben");
+    assert_eq!(member_name(&pool, player(3)).await, "Chris");
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM activity_log WHERE kind = 'admin.member_renamed'"
+        )
+        .await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn plain_rename_post_changes_sign_in_name() {
+    let pool = test_pool().await;
+    let app = app_with_pool(pool.clone());
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post(
+                "/admin/members/00000000-0000-0000-0000-000000000001/rename?as=00000000-0000-0000-0000-000000000001",
+            )
+            .header(header::COOKIE, RENAME_ADMIN)
+            .header("sec-fetch-site", "same-origin")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from("name=Alex+W"))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        "/admin/members/00000000-0000-0000-0000-000000000001?renamed=1"
+    );
+    assert_eq!(member_name(&pool, player(1)).await, "Alex W");
+
+    let select = |name: &str| {
+        Request::post("/users/select")
+            .header("sec-fetch-site", "same-origin")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(format!("member_name={name}")))
+            .unwrap()
+    };
+    let response = app.clone().oneshot(select("Alex")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let response = app.oneshot(select("alex+w")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(
+        response.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .starts_with("user_id=00000000-0000-0000-0000-000000000001;")
+    );
+}
+
+#[tokio::test]
+async fn delete_member_promotes_waiters_and_keeps_history() {
+    let pool = test_pool().await;
+    // Game 1 is full with Gio waiting, and Gio has a push device. Game 4 has
+    // started, and its theme progress is not saved.
+    sqlx::raw_sql(
+        "UPDATE slots SET max_players = 6 WHERE id = 1;
+         INSERT INTO bookings (slot_id, user_id, position, is_waitlist)
+             VALUES (1, x'00000000000000000000000000000007', 1, 1);
+         INSERT INTO slots (id, datetime, venue, max_players, max_waitlist)
+             VALUES (4, '2000-01-03T19:00:00Z', 'Ceci', 15, 5);
+         INSERT INTO bookings (slot_id, user_id, position, is_waitlist, created_at) VALUES
+             (4, x'00000000000000000000000000000002', 1, 0, '1999-12-01 00:00:00'),
+             (4, x'00000000000000000000000000000003', 2, 0, '1999-12-01 00:00:00');
+         INSERT INTO push_devices (token_hash, user_id, endpoint, p256dh, auth, created_at, updated_at) VALUES
+             (x'01', x'00000000000000000000000000000002', 'https://push.example/ben', 'k', 'a', 0, 0),
+             (x'02', x'00000000000000000000000000000007', 'https://push.example/gio', 'k', 'a', 0, 0);
+         INSERT INTO push_jobs (kind, device_id, generation, user_id, created_at, next_attempt_at, expires_at)
+             SELECT 'test', id, 0, user_id, 0, 0, unixepoch() + 3600 FROM push_devices WHERE token_hash = x'01';
+         INSERT INTO admin_sessions (token, user_id, expires_at)
+             VALUES ('ben-session', x'00000000000000000000000000000002', unixepoch() + 3600);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let revision_before = count(&pool, "SELECT revision FROM slots WHERE id = 4").await;
+    let app = app_with_pool(pool.clone());
+
+    let response = app
+        .oneshot(delete_request(RENAME_ADMIN, player(1), player(2)))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        "/admin/members?deleted=1"
+    );
+
+    let ben = "x'00000000000000000000000000000002'";
+    for table in [
+        "users WHERE id",
+        "bookings WHERE user_id",
+        "admin_sessions WHERE user_id",
+        "push_devices WHERE user_id",
+        "push_jobs WHERE user_id",
+    ] {
+        assert_eq!(
+            count(&pool, &format!("SELECT count(*) FROM {table} = {ben}")).await,
+            0,
+            "{table}"
+        );
+    }
+    assert_eq!(count(&pool, "SELECT count(*) FROM push_devices").await, 1);
+    // Gio moved up to the players on game 1 and gets a push message.
+    let gio: (i64, i64) = sqlx::query_as(
+        "SELECT is_waitlist, position FROM bookings
+         WHERE slot_id = 1 AND user_id = x'00000000000000000000000000000007'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(gio, (0, 6));
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM push_jobs WHERE kind = 'waitlist_promoted' AND user_id = x'00000000000000000000000000000007'").await,
+        1
+    );
+    // The started game closes up, and its theme progress was saved first.
+    assert_eq!(
+        count(&pool, "SELECT position FROM bookings WHERE slot_id = 4 AND user_id = x'00000000000000000000000000000003'").await,
+        1
+    );
+    assert!(count(&pool, "SELECT revision FROM slots WHERE id = 4").await > revision_before);
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT theme_progress_processed FROM slots WHERE id = 4"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(&pool, "SELECT qualifying_games FROM theme_progress WHERE user_id = x'00000000000000000000000000000003'").await,
+        1
+    );
+
+    // History keeps the name, but not the link to the deleted member.
+    let log = sqlx::query(
+        "SELECT actor_user_id, subject_user_id, subject_name, details FROM activity_log
+         WHERE kind = 'admin.member_deleted'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(log.get::<Option<Uuid>, _>("actor_user_id"), Some(player(1)));
+    assert_eq!(log.get::<Option<Uuid>, _>("subject_user_id"), None);
+    assert_eq!(log.get::<String, _>("subject_name"), "Ben");
+    let details: serde_json::Value =
+        serde_json::from_str(&log.get::<String, _>("details")).unwrap();
+    assert_eq!(
+        details,
+        serde_json::json!({"upcoming_bookings_removed": 3, "past_bookings_deleted": 1})
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM activity_log WHERE kind = 'admin.removed' AND subject_name = 'Ben' AND subject_user_id IS NULL").await,
+        3
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM activity_log WHERE kind = 'admin.auto_promoted' AND subject_user_id = x'00000000000000000000000000000007'").await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn delete_member_closes_lists_of_started_games() {
+    let pool = test_pool().await;
+    // The game started an hour ago. Ben plays and waits; Dani waits behind Ben.
+    sqlx::raw_sql(
+        "INSERT INTO slots (id, datetime, venue, max_players, max_waitlist)
+             VALUES (4, strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 hour'), 'Ceci', 2, 5);
+         INSERT INTO bookings (slot_id, user_id, position, is_waitlist) VALUES
+             (4, x'00000000000000000000000000000002', 1, 0),
+             (4, x'00000000000000000000000000000003', 2, 0),
+             (4, x'00000000000000000000000000000005', 1, 1),
+             (4, x'00000000000000000000000000000006', 2, 1);
+         INSERT INTO slots (id, datetime, venue, max_players, max_waitlist)
+             VALUES (5, strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 hour'), 'Ceci 2', 2, 5);
+         INSERT INTO bookings (slot_id, user_id, position, is_waitlist) VALUES
+             (5, x'00000000000000000000000000000003', 1, 0),
+             (5, x'00000000000000000000000000000002', 1, 1),
+             (5, x'00000000000000000000000000000004', 2, 1);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = app_with_pool(pool.clone());
+    for member in [2, 5] {
+        let response = app
+            .clone()
+            .oneshot(delete_request(RENAME_ADMIN, player(1), player(member)))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    }
+    let roster = |slot: i64| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, (Uuid, i64, bool)>(
+                "SELECT user_id, position, is_waitlist FROM bookings WHERE slot_id = ?
+                 ORDER BY is_waitlist, position",
+            )
+            .bind(slot)
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    // No waiter moves up in a started game, and no position has a gap.
+    assert_eq!(
+        roster(4).await,
+        vec![(player(3), 1, false), (player(6), 1, true)]
+    );
+    assert_eq!(
+        roster(5).await,
+        vec![(player(3), 1, false), (player(4), 1, true)]
+    );
+}
+
+#[tokio::test]
+async fn delete_member_rejects_unsafe_requests() {
+    let pool = test_pool().await;
+    let app = app_with_pool(pool.clone());
+    for (member, message) in [
+        (player(1), "You cannot delete yourself."),
+        (player(99), "Member does not exist."),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(delete_request(RENAME_ADMIN, player(1), member))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{member}");
+        assert!(
+            response_body_string(response).await.contains(message),
+            "{member}"
+        );
+    }
+    let response = app
+        .clone()
+        .oneshot(delete_request(
+            "user_id=00000000-0000-0000-0000-000000000003",
+            player(3),
+            player(2),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    // A cross-site plain post is refused.
+    let response = app
+        .oneshot(
+            Request::post(
+                "/admin/members/00000000-0000-0000-0000-000000000002/delete?as=00000000-0000-0000-0000-000000000001",
+            )
+            .header(header::COOKIE, RENAME_ADMIN)
+            .header("sec-fetch-site", "cross-site")
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(count(&pool, "SELECT count(*) FROM users").await, 10);
+    assert_eq!(count(&pool, "SELECT count(*) FROM bookings").await, 19);
+    assert_eq!(count(&pool, "SELECT count(*) FROM activity_log").await, 0);
+}
+
+#[tokio::test]
+async fn failed_member_delete_changes_nothing() {
+    let pool = test_pool().await;
+    sqlx::raw_sql(
+        "UPDATE slots SET max_players = 6 WHERE id = 1;
+         INSERT INTO bookings (slot_id, user_id, position, is_waitlist)
+             VALUES (1, x'00000000000000000000000000000007', 1, 1);
+         CREATE TRIGGER block_user_delete BEFORE DELETE ON users
+         BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let snapshot = |pool: sqlx::SqlitePool| async move {
+        sqlx::query_as::<_, (i64, Uuid, i64, bool)>(
+            "SELECT slot_id, user_id, position, is_waitlist FROM bookings ORDER BY slot_id, is_waitlist, position",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    let before = snapshot(pool.clone()).await;
+    let revisions = count(&pool, "SELECT sum(revision) FROM slots").await;
+    let response = app_with_pool(pool.clone())
+        .oneshot(delete_request(RENAME_ADMIN, player(1), player(2)))
+        .await
+        .unwrap();
+    assert!(response.status().is_server_error());
+    assert_eq!(snapshot(pool.clone()).await, before);
+    assert_eq!(
+        count(&pool, "SELECT sum(revision) FROM slots").await,
+        revisions
+    );
+    assert_eq!(count(&pool, "SELECT count(*) FROM activity_log").await, 0);
+    assert_eq!(count(&pool, "SELECT count(*) FROM push_jobs").await, 0);
+}
+
+#[tokio::test]
+async fn deleted_admin_cannot_finish_a_member_change() {
+    let pool = test_pool().await;
+    // The cookie of a deleted admin no longer counts as an admin.
+    sqlx::raw_sql(
+        "PRAGMA foreign_keys = OFF;
+         DELETE FROM bookings WHERE user_id = x'00000000000000000000000000000001';
+         DELETE FROM users WHERE id = x'00000000000000000000000000000001';",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = app_with_pool(pool.clone());
+    let response = app
+        .clone()
+        .oneshot(rename_request(RENAME_ADMIN, player(1), player(2), "Ben W"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(member_name(&pool, player(2)).await, "Ben");
+}
+
+#[tokio::test]
+async fn deleted_member_is_signed_out_and_name_is_free() {
+    let pool = test_pool().await;
+    let app = app_with_pool(pool.clone());
+    let response = app
+        .clone()
+        .oneshot(delete_request(RENAME_ADMIN, player(1), player(2)))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+
+    // The old cookie now shows name selection.
+    let page = app
+        .clone()
+        .oneshot(
+            Request::get("/")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000002",
+                )
+                .header(header::ACCEPT_LANGUAGE, "en")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let page = response_body_string(page).await;
+    assert!(page.contains("Your name"));
+    assert!(!page.contains(">Ben<"));
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post("/users/select")
+                .header("sec-fetch-site", "same-origin")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from("new_user_name=Ben"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM users WHERE name = 'Ben'").await,
+        1
+    );
+
+    let page = app
+        .oneshot(admin_get("/admin/members?deleted=1"))
+        .await
+        .unwrap();
+    let page = response_body_string(page).await;
+    assert!(page.contains("The member is deleted."));
 }

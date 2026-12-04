@@ -1,0 +1,14 @@
+{% extends "member_layout.html" %}
+{% block content %}
+<section class="card admin-editor" aria-labelledby="members-title">
+    <h1 id="members-title">{{ lang.text.members_title }}</h1>
+    {% if deleted %}<p class="success-status" role="status" tabindex="-1" data-focus-on-load>{{ lang.text.member_deleted }}</p>{% endif %}
+    <p>{{ lang.text.members_help }}</p>
+    <ul class="member-list">
+        {% for member in members %}
+        <li><a class="member-name" href="/admin/members/{{ member.id }}">{{ member.name }}</a>{% if member.id == user_id %} {{ lang.text.you_marker }}{% endif %}</li>
+        {% endfor %}
+    </ul>
+    <a href="/slots">{{ lang.text.back_to_admin }}</a>
+</section>
+{% endblock %}

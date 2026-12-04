@@ -18,6 +18,8 @@
         languageSelect.addEventListener("change", () => languageForm.requestSubmit());
         languageForm.querySelector('button[type="submit"]').hidden = true;
     }
+    // Announce a confirmation that the server rendered after a redirect.
+    document.querySelector("[data-focus-on-load]")?.focus();
     languageForm?.addEventListener("submit", event => {
         const { pathname, search, hash } = window.location;
         if (pathname === "/slots" && /^#slot-[0-9]+$/.test(hash)) {

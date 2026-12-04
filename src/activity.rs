@@ -21,6 +21,8 @@ pub(crate) enum ActivityKind {
     AdminMoved,
     AdminAutoPromoted,
     AdminGameEdited,
+    AdminMemberRenamed,
+    AdminMemberDeleted,
 }
 
 impl ActivityKind {
@@ -34,6 +36,8 @@ impl ActivityKind {
             Self::AdminMoved => "admin.moved",
             Self::AdminAutoPromoted => "admin.auto_promoted",
             Self::AdminGameEdited => "admin.game_edited",
+            Self::AdminMemberRenamed => "admin.member_renamed",
+            Self::AdminMemberDeleted => "admin.member_deleted",
         }
     }
 }
@@ -223,6 +227,103 @@ pub(crate) async fn record_game_edit(
     .bind(new_starts_at.with_timezone(&Berlin).date_naive().to_string())
     .bind(&details.new_venue)
     .bind(json)
+    .bind(admin_user_id)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+/// Details of an `admin.member_renamed` row.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct MemberRenameDetails {
+    pub old_name: String,
+    pub new_name: String,
+}
+
+/// Details of an `admin.member_deleted` row. The `subject_name` column keeps the name.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct MemberDeleteDetails {
+    /// Bookings for games that had not started. Each has its own `admin.removed` row.
+    pub upcoming_bookings_removed: usize,
+    /// Bookings for games that had started. These have no row of their own.
+    pub past_bookings_deleted: usize,
+}
+
+/// Records one `admin.member_renamed` row after the member row has its new name.
+///
+/// The row has no game. Older rows keep the name that the member had then.
+///
+/// # Errors
+///
+/// Returns an error when the admin or the member does not exist, or a query fails.
+pub(crate) async fn record_member_rename(
+    tx: &mut Transaction<'_, Sqlite>,
+    admin_user_id: Uuid,
+    member_id: Uuid,
+    details: &MemberRenameDetails,
+    now: DateTime<Utc>,
+) -> Result<i64, sqlx::Error> {
+    let json =
+        serde_json::to_string(details).map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
+    record_member_activity(
+        tx,
+        ActivityKind::AdminMemberRenamed,
+        admin_user_id,
+        member_id,
+        json,
+        now,
+    )
+    .await
+}
+
+/// Records one `admin.member_deleted` row. Call it before the member row is deleted.
+///
+/// The delete sets `subject_user_id` to `NULL`; `subject_name` keeps the name.
+///
+/// # Errors
+///
+/// Returns an error when the admin or the member does not exist, or a query fails.
+pub(crate) async fn record_member_delete(
+    tx: &mut Transaction<'_, Sqlite>,
+    admin_user_id: Uuid,
+    member_id: Uuid,
+    details: &MemberDeleteDetails,
+    now: DateTime<Utc>,
+) -> Result<i64, sqlx::Error> {
+    let json =
+        serde_json::to_string(details).map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
+    record_member_activity(
+        tx,
+        ActivityKind::AdminMemberDeleted,
+        admin_user_id,
+        member_id,
+        json,
+        now,
+    )
+    .await
+}
+
+/// Records a member-level admin action that has no game.
+async fn record_member_activity(
+    tx: &mut Transaction<'_, Sqlite>,
+    kind: ActivityKind,
+    admin_user_id: Uuid,
+    member_id: Uuid,
+    details: String,
+    now: DateTime<Utc>,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "INSERT INTO activity_log
+         (occurred_at, occurred_local_date, kind, actor_user_id, actor_name, subject_user_id, subject_name, details)
+         SELECT ?, ?, ?, actor.id, actor.name, subject.id, subject.name, ?
+         FROM users actor JOIN users subject ON subject.id = ?
+         WHERE actor.id = ?
+         RETURNING id",
+    )
+    .bind(now.to_rfc3339_opts(SecondsFormat::Micros, true))
+    .bind(now.with_timezone(&Berlin).date_naive().to_string())
+    .bind(kind.as_str())
+    .bind(details)
+    .bind(member_id)
     .bind(admin_user_id)
     .fetch_one(&mut **tx)
     .await

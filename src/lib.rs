@@ -1,4 +1,5 @@
 mod activity;
+mod admin_members;
 mod admin_schedule;
 mod assets;
 mod backup;
@@ -279,6 +280,16 @@ fn app_with_push_config(pool: SqlitePool, push_config: push::Config, brand: Bran
         )
         .route("/admin/schedule/{id}", post(admin_schedule::update))
         .route("/admin/release-time", post(admin_schedule::release_time))
+        .route("/admin/members", get(admin_members::list))
+        .route("/admin/members/{member_id}", get(admin_members::show))
+        .route(
+            "/admin/members/{member_id}/rename",
+            post(admin_members::rename),
+        )
+        .route(
+            "/admin/members/{member_id}/delete",
+            get(admin_members::confirm_delete).post(admin_members::delete),
+        )
         .route(
             "/admin/slots/{slot_id}/move/{user_id}",
             post(admin_move_slot_user),
@@ -791,13 +802,7 @@ async fn select_user(
             .await?
             .ok_or(AppError::BadRequest(Problem::ExactNameRequired))?
     } else if let Some(new_user_name) = form.new_user_name {
-        let trimmed_name = new_user_name.trim();
-        if trimmed_name.is_empty()
-            || trimmed_name.chars().count() > 64
-            || trimmed_name.chars().any(is_invisible)
-        {
-            return Err(AppError::BadRequest(Problem::BadName));
-        }
+        let trimmed_name = validated_member_name(&new_user_name)?;
         let exists: bool =
             sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE name = ? COLLATE NOCASE)")
                 .bind(trimmed_name)
@@ -835,6 +840,20 @@ async fn select_user(
         response.headers_mut().append(header::SET_COOKIE, cookie);
     }
     Ok(response)
+}
+
+/// Trims a member name and checks its length and characters.
+///
+/// # Errors
+///
+/// Returns [`Problem::BadName`] when the trimmed name is empty, has more than
+/// 64 characters, or contains an invisible character.
+pub(crate) fn validated_member_name(name: &str) -> Result<&str, AppError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 64 || trimmed.chars().any(is_invisible) {
+        return Err(AppError::BadRequest(Problem::BadName));
+    }
+    Ok(trimmed)
 }
 
 /// Returns true for control characters and for common invisible or
