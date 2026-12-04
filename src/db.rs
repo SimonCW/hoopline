@@ -1009,16 +1009,32 @@ async fn cancel_booking(
     if let Some(outcome) = cancellation_slot_status(&mut tx, slot_id, revision, actor, now).await? {
         return Ok(outcome);
     }
+    if !remove_booking(&mut tx, slot_id, user_id, actor, now).await? {
+        return Ok(CancelOutcome::NotSignedUp);
+    }
+    tx.commit().await?;
+    Ok(CancelOutcome::Cancelled)
+}
 
+/// Removes one booking, logs it, and promotes the first waiter when a player leaves.
+///
+/// Returns `false` when the member has no booking for the game.
+async fn remove_booking(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    slot_id: i64,
+    user_id: Uuid,
+    actor: Actor,
+    now: DateTime<Utc>,
+) -> Result<bool, sqlx::Error> {
     let booking = sqlx::query(
         "SELECT id, position, is_waitlist FROM bookings WHERE slot_id = ? AND user_id = ?",
     )
     .bind(slot_id)
     .bind(user_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
     let Some(booking) = booking else {
-        return Ok(CancelOutcome::NotSignedUp);
+        return Ok(false);
     };
     let (booking_id, booking_position, is_waitlist): (i64, i64, i64) = (
         booking.try_get("id")?,
@@ -1033,15 +1049,15 @@ async fn cancel_booking(
             BookingActivity::new(ActivityKind::Cancelled, member_id, user_id, slot_id)
         }
         Actor::Admin(admin) => {
-            crate::themes::settle_before_roster_edit(&mut tx, slot_id, now).await?;
+            crate::themes::settle_before_roster_edit(tx, slot_id, now).await?;
             BookingActivity::new(ActivityKind::AdminRemoved, admin.0, user_id, slot_id)
         }
     };
-    let cancellation_id = record_booking_at(&mut tx, activity, now).await?;
+    let cancellation_id = record_booking_at(tx, activity, now).await?;
 
     sqlx::query("DELETE FROM bookings WHERE id = ?")
         .bind(booking_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
 
     sqlx::query(
@@ -1052,15 +1068,14 @@ async fn cancel_booking(
     .bind(slot_id)
     .bind(is_waitlist)
     .bind(booking_position)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
 
     if is_waitlist == 0 {
-        promote_first_waiter(&mut tx, slot_id, actor, cancellation_id, now).await?;
+        promote_first_waiter(tx, slot_id, actor, cancellation_id, now).await?;
     }
-    increment_slot_revision(&mut tx, slot_id).await?;
-    tx.commit().await?;
-    Ok(CancelOutcome::Cancelled)
+    increment_slot_revision(tx, slot_id).await?;
+    Ok(true)
 }
 
 async fn promote_first_waiter(
@@ -1366,6 +1381,80 @@ pub(crate) async fn rename_member(
         new_name: new_name.to_owned(),
     };
     crate::activity::record_member_rename(&mut tx, admin.0, member_id, &details, now).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Deletes a member and all of their bookings. This cannot be undone.
+///
+/// Bookings for games that have not started are removed like an admin
+/// removal: each is logged and the first waiter moves up and gets a push
+/// message. Bookings for started games are deleted after theme progress for
+/// those games is saved, so other members keep their counts. History rows
+/// keep the name but lose the link to the member. Sessions, theme progress
+/// and push jobs are deleted; push devices are unlinked.
+///
+/// # Errors
+///
+/// Returns [`Problem::CannotDeleteSelf`] when the admin selects themself,
+/// [`Problem::MemberMissing`] for an unknown member, and
+/// [`Problem::DeleteNameMismatch`] when `typed_name` does not match the saved
+/// name exactly after trimming. Returns a database error when a query fails.
+pub(crate) async fn delete_member(
+    pool: &SqlitePool,
+    admin: AdminId,
+    member_id: Uuid,
+    typed_name: &str,
+    now: DateTime<Utc>,
+) -> Result<(), AppError> {
+    if admin.0 == member_id {
+        return Err(AppError::BadRequest(Problem::CannotDeleteSelf));
+    }
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let name: String = sqlx::query_scalar("SELECT name FROM users WHERE id = ?")
+        .bind(member_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::BadRequest(Problem::MemberMissing))?;
+    if typed_name.trim() != name {
+        return Err(AppError::BadRequest(Problem::DeleteNameMismatch));
+    }
+    crate::themes::settle_all_due(&mut tx, now).await?;
+
+    let now_text = now.to_rfc3339_opts(SecondsFormat::Micros, true);
+    let upcoming: Vec<i64> = sqlx::query_scalar(
+        "SELECT b.slot_id FROM bookings b JOIN slots s ON s.id = b.slot_id
+         WHERE b.user_id = ? AND julianday(s.datetime) > julianday(?)
+         ORDER BY julianday(s.datetime), s.id",
+    )
+    .bind(member_id)
+    .bind(&now_text)
+    .fetch_all(&mut *tx)
+    .await?;
+    for &slot_id in &upcoming {
+        remove_booking(&mut tx, slot_id, member_id, Actor::Admin(admin), now).await?;
+    }
+    let started: Vec<i64> = sqlx::query_scalar("SELECT slot_id FROM bookings WHERE user_id = ?")
+        .bind(member_id)
+        .fetch_all(&mut *tx)
+        .await?;
+
+    let details = crate::activity::MemberDeleteDetails {
+        upcoming_bookings_removed: upcoming.len(),
+        past_bookings_deleted: started.len(),
+    };
+    crate::activity::record_member_delete(&mut tx, admin.0, member_id, &details, now).await?;
+    sqlx::query("DELETE FROM bookings WHERE user_id = ?")
+        .bind(member_id)
+        .execute(&mut *tx)
+        .await?;
+    for &slot_id in &started {
+        increment_slot_revision(&mut tx, slot_id).await?;
+    }
+    sqlx::query("DELETE FROM users WHERE id = ?")
+        .bind(member_id)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(())
 }

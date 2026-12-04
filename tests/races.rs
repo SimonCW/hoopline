@@ -179,3 +179,36 @@ async fn stale_admin_edits_cannot_clear_or_reorder_the_final_roster() {
         server.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn member_delete_racing_signup_keeps_one_consistent_roster() {
+    for _ in 0..REPETITIONS {
+        let server = Server::start().await;
+        server
+            .seed_roster(&[(1, 1, false), (2, 2, false), (3, 1, true), (4, 2, true)])
+            .await;
+        let cookie = server.admin_cookie().await;
+        let delete = server
+            .client
+            .post(format!("{}/admin/members/delete", server.address))
+            .header(header::COOKIE, &cookie)
+            .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
+            .header("hx-request", "true")
+            .form(&[
+                ("user_id", "00000000-0000-0000-0000-000000000002"),
+                ("confirm_name", "Player"),
+            ]);
+        // In both orders, member 3 moves up and member 5 waits behind member 4.
+        assert_eq!(
+            race(delete, server.post("/slots/1/signup", 5)).await,
+            (StatusCode::OK, StatusCode::OK)
+        );
+        assert_eq!(
+            server.roster().await,
+            vec![(1, 1, false), (3, 2, false), (4, 1, true), (5, 2, true)]
+        );
+        assert_eq!(server.revision().await, 2);
+        server.assert_capacities().await;
+        server.shutdown().await;
+    }
+}

@@ -604,6 +604,11 @@ copybook! {
     rename_member_new_name: "New name", "Neuer Name";
     save_member_name: "Save name", "Namen speichern";
     member_renamed: "The name is saved.", "Der Name ist gespeichert.";
+    delete_member: "Delete a member", "Mitglied löschen";
+    delete_member_help: "Use this when someone no longer plays. This deletes the member and all of their bookings. The first person on each waitlist moves up. History entries keep the name. You cannot undo this.", "Verwende das, wenn jemand nicht mehr spielt. Das löscht das Mitglied und alle Anmeldungen. Die erste Person auf jeder Warteliste rückt nach. Verlaufseinträge behalten den Namen. Du kannst das nicht rückgängig machen.";
+    delete_member_confirm: "Type the name of the member to confirm", "Gib zur Bestätigung den Namen des Mitglieds ein";
+    delete_member_button: "Delete member", "Mitglied löschen";
+    member_deleted: "The member is deleted.", "Das Mitglied ist gelöscht.";
     back_to_admin: "Back to admin games", "Zurück zu den Spielen im Admin-Bereich";
     reload_values: "Reload latest values", "Aktuelle Werte laden";
     edit_game_help: "Times use Europe/Berlin. This changes one game only.", "Alle Uhrzeiten sind Berliner Zeit. Du änderst nur dieses Spiel.";

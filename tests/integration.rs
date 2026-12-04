@@ -3839,3 +3839,240 @@ async fn plain_rename_post_changes_sign_in_name() {
             .starts_with("user_id=00000000-0000-0000-0000-000000000001;")
     );
 }
+
+/// Builds an HTMX delete request from the member in `cookie`.
+fn delete_request(cookie: &str, displayed: Uuid, member: Uuid, name: &str) -> Request<Body> {
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("user_id", &member.to_string())
+        .append_pair("confirm_name", name)
+        .finish();
+    Request::post("/admin/members/delete")
+        .header(header::COOKIE, cookie)
+        .header("hx-request", "true")
+        .header("x-hoopline-user", displayed.to_string())
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+async fn count(pool: &sqlx::SqlitePool, sql: &str) -> i64 {
+    sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
+}
+
+#[tokio::test]
+async fn delete_member_promotes_waiters_and_keeps_history() {
+    let pool = test_pool().await;
+    // Game 1 is full with Gio waiting. Game 4 has started, and its theme progress is not saved.
+    sqlx::raw_sql(
+        "UPDATE slots SET max_players = 6 WHERE id = 1;
+         INSERT INTO bookings (slot_id, user_id, position, is_waitlist)
+             VALUES (1, x'00000000000000000000000000000007', 1, 1);
+         INSERT INTO slots (id, datetime, venue, max_players, max_waitlist)
+             VALUES (4, '2000-01-03T19:00:00Z', 'Ceci', 15, 5);
+         INSERT INTO bookings (slot_id, user_id, position, is_waitlist, created_at) VALUES
+             (4, x'00000000000000000000000000000002', 1, 0, '1999-12-01 00:00:00'),
+             (4, x'00000000000000000000000000000003', 2, 0, '1999-12-01 00:00:00');
+         INSERT INTO push_devices (token_hash, user_id, created_at, updated_at)
+             VALUES (x'01', x'00000000000000000000000000000002', 0, 0);
+         INSERT INTO admin_sessions (token, user_id, expires_at)
+             VALUES ('ben-session', x'00000000000000000000000000000002', unixepoch() + 3600);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let revision_before = count(&pool, "SELECT revision FROM slots WHERE id = 4").await;
+    let app = app_with_pool(pool.clone());
+
+    let response = app
+        .oneshot(delete_request(RENAME_ADMIN, player(1), player(2), " Ben "))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["hx-redirect"],
+        "/admin/schedule?deleted=1#member-delete"
+    );
+
+    let ben = "x'00000000000000000000000000000002'";
+    for table in [
+        "users WHERE id",
+        "bookings WHERE user_id",
+        "admin_sessions WHERE user_id",
+    ] {
+        assert_eq!(
+            count(&pool, &format!("SELECT count(*) FROM {table} = {ben}")).await,
+            0,
+            "{table}"
+        );
+    }
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM push_devices WHERE user_id IS NULL"
+        )
+        .await,
+        1
+    );
+    // Gio moved up to the players on game 1.
+    let gio: (i64, i64) = sqlx::query_as(
+        "SELECT is_waitlist, position FROM bookings
+         WHERE slot_id = 1 AND user_id = x'00000000000000000000000000000007'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(gio, (0, 6));
+    assert!(count(&pool, "SELECT revision FROM slots WHERE id = 4").await > revision_before);
+    // Theme progress for the started game was saved before the delete.
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT theme_progress_processed FROM slots WHERE id = 4"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(&pool, "SELECT qualifying_games FROM theme_progress WHERE user_id = x'00000000000000000000000000000003'").await,
+        1
+    );
+
+    // History keeps the name, but not the link to the deleted member.
+    let log = sqlx::query(
+        "SELECT actor_user_id, subject_user_id, subject_name, details FROM activity_log
+         WHERE kind = 'admin.member_deleted'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(log.get::<Option<Uuid>, _>("actor_user_id"), Some(player(1)));
+    assert_eq!(log.get::<Option<Uuid>, _>("subject_user_id"), None);
+    assert_eq!(log.get::<String, _>("subject_name"), "Ben");
+    let details: serde_json::Value =
+        serde_json::from_str(&log.get::<String, _>("details")).unwrap();
+    assert_eq!(
+        details,
+        serde_json::json!({"upcoming_bookings_removed": 3, "past_bookings_deleted": 1})
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM activity_log WHERE kind = 'admin.removed' AND subject_name = 'Ben' AND subject_user_id IS NULL").await,
+        3
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM activity_log WHERE kind = 'admin.auto_promoted' AND subject_user_id = x'00000000000000000000000000000007'").await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn delete_member_rejects_unsafe_requests() {
+    let pool = test_pool().await;
+    let app = app_with_pool(pool.clone());
+    for (member, name, message) in [
+        (player(1), "Alex", "You cannot delete yourself."),
+        (player(2), "ben", "The typed name does not match"),
+        (player(2), "Chris", "The typed name does not match"),
+        (player(99), "Nobody", "Member does not exist."),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(delete_request(RENAME_ADMIN, player(1), member, name))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{name}");
+        assert!(
+            response_body_string(response).await.contains(message),
+            "{name}"
+        );
+    }
+    let response = app
+        .oneshot(delete_request(
+            "user_id=00000000-0000-0000-0000-000000000003",
+            player(3),
+            player(2),
+            "Ben",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(count(&pool, "SELECT count(*) FROM users").await, 10);
+    assert_eq!(count(&pool, "SELECT count(*) FROM bookings").await, 19);
+    assert_eq!(count(&pool, "SELECT count(*) FROM activity_log").await, 0);
+}
+
+#[tokio::test]
+async fn deleted_member_is_signed_out_and_name_is_free() {
+    let pool = test_pool().await;
+    let app = app_with_pool(pool.clone());
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post("/admin/members/delete?as=00000000-0000-0000-0000-000000000001")
+                .header(header::COOKIE, RENAME_ADMIN)
+                .header("sec-fetch-site", "same-origin")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(
+                    "user_id=00000000-0000-0000-0000-000000000002&confirm_name=Ben",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        "/admin/schedule?deleted=1#member-delete"
+    );
+
+    // The old cookie now shows name selection.
+    let page = app
+        .clone()
+        .oneshot(
+            Request::get("/")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000002",
+                )
+                .header(header::ACCEPT_LANGUAGE, "en")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let page = response_body_string(page).await;
+    assert!(page.contains("Your name"));
+    assert!(!page.contains(">Ben<"));
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post("/users/select")
+                .header("sec-fetch-site", "same-origin")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from("new_user_name=Ben"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM users WHERE name = 'Ben'").await,
+        1
+    );
+
+    let page = app
+        .oneshot(
+            Request::get("/admin/schedule?deleted=1")
+                .header(header::COOKIE, RENAME_ADMIN)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let page = response_body_string(page).await;
+    assert!(page.contains("The member is deleted."));
+    // The admin cannot pick themself in the delete list.
+    let delete_list = &page[page.find(r#"id="delete-member""#).unwrap()..];
+    let delete_list = &delete_list[..delete_list.find("</select>").unwrap()];
+    assert!(!delete_list.contains("00000000-0000-0000-0000-000000000001"));
+}
