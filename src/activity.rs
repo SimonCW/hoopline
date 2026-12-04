@@ -4,6 +4,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use chrono_tz::Europe::Berlin;
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, Sqlite, Transaction};
+use uuid::Uuid;
 
 /// The kind of a logged action.
 ///
@@ -82,8 +83,8 @@ pub(crate) struct ExtraDetails {
 
 pub(crate) struct BookingActivity {
     pub kind: ActivityKind,
-    pub actor_user_id: i64,
-    pub subject_user_id: i64,
+    pub actor_user_id: Uuid,
+    pub subject_user_id: Uuid,
     pub slot_id: i64,
     pub caused_by_activity_id: Option<i64>,
     pub extra: ExtraDetails,
@@ -92,8 +93,8 @@ pub(crate) struct BookingActivity {
 impl BookingActivity {
     pub(crate) fn new(
         kind: ActivityKind,
-        actor_user_id: i64,
-        subject_user_id: i64,
+        actor_user_id: Uuid,
+        subject_user_id: Uuid,
         slot_id: i64,
     ) -> Self {
         Self {
@@ -200,7 +201,7 @@ pub(crate) struct GameEditDetails {
 /// A game edit has no single member subject, so the subject is the admin.
 pub(crate) async fn record_game_edit(
     tx: &mut Transaction<'_, Sqlite>,
-    admin_user_id: i64,
+    admin_user_id: Uuid,
     slot_id: i64,
     new_starts_at: DateTime<Utc>,
     details: &GameEditDetails,

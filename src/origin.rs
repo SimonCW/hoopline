@@ -100,7 +100,10 @@ mod tests {
     #[test]
     fn without_a_host_header_the_uri_authority_is_the_host() {
         // HTTP/2 sends the authority in the URI, not in a Host header.
-        let uri: Uri = "https://hoopline.test/slots/1/signup?as=2".parse().unwrap();
+        let uri: Uri =
+            "https://hoopline.test/slots/1/signup?as=00000000-0000-0000-0000-000000000002"
+                .parse()
+                .unwrap();
         assert!(check_same_origin(&origin_only("https://hoopline.test"), &uri, None).is_ok());
         assert!(check_same_origin(&origin_only("https://other.hostim.app"), &uri, None).is_err());
         let relative: Uri = "/slots/1/signup".parse().unwrap();

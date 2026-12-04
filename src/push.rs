@@ -13,6 +13,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use uuid::Uuid;
 
 use crate::{
     Brand,
@@ -272,7 +273,7 @@ pub(crate) async fn device_state(
     pool: &SqlitePool,
     config: &Config,
     headers: &HeaderMap,
-    member: Option<i64>,
+    member: Option<Uuid>,
 ) -> Result<&'static str, sqlx::Error> {
     if config.origin.is_none() {
         return Ok("unavailable");
@@ -290,7 +291,7 @@ pub(crate) async fn device_state(
     Ok(match row {
         Some(row) if row.get::<i64, _>("identity_revision") != revision => "stale",
         Some(row) if row.get::<i64, _>("enabled") == 0 => "disabled",
-        Some(row) if member.is_some() && row.get::<Option<i64>, _>("user_id") == member => {
+        Some(row) if member.is_some() && row.get::<Option<Uuid>, _>("user_id") == member => {
             if row.get::<Option<String>, _>("endpoint").is_some() {
                 "registered"
             } else {
@@ -520,7 +521,7 @@ pub(crate) enum BindOutcome {
 /// Bind a device while holding the caller's immediate transaction.
 pub(crate) async fn bind(
     tx: &mut Transaction<'_, Sqlite>,
-    member_id: i64,
+    member_id: Uuid,
     binding: &Binding,
 ) -> Result<BindOutcome, sqlx::Error> {
     bind_with_preference(tx, member_id, binding, false).await
@@ -528,7 +529,7 @@ pub(crate) async fn bind(
 
 async fn bind_with_preference(
     tx: &mut Transaction<'_, Sqlite>,
-    member_id: i64,
+    member_id: Uuid,
     binding: &Binding,
     explicit_enable: bool,
 ) -> Result<BindOutcome, sqlx::Error> {
@@ -580,7 +581,7 @@ async fn bind_with_preference(
     if let Some(row) = existing {
         let id: i64 = row.try_get("id")?;
         let changed = row.try_get::<i64, _>("enabled")? == 0
-            || row.try_get::<Option<i64>, _>("user_id")? != Some(member_id)
+            || row.try_get::<Option<Uuid>, _>("user_id")? != Some(member_id)
             || row.try_get::<Option<String>, _>("endpoint")?.as_deref()
                 != Some(binding.endpoint.as_str())
             || row.try_get::<Option<String>, _>("p256dh")?.as_deref()
@@ -645,6 +646,11 @@ mod tests {
 
     use super::{BindOutcome, Binding};
     use crate::db::{SignupOutcome, cancel_booking_for_slot, init_pool, signup_with_push};
+    use uuid::Uuid;
+
+    fn player(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
 
     fn token(byte: u8) -> String {
         URL_SAFE_NO_PAD.encode([byte; 32])
@@ -669,11 +675,11 @@ mod tests {
     async fn fixture() -> sqlx::SqlitePool {
         let pool = init_pool("sqlite::memory:").await.unwrap();
         sqlx::raw_sql(
-            "INSERT INTO users (id, name) VALUES (1, 'Player'), (2, 'Waiter'), (3, 'Other');
+            "INSERT INTO users (id, name) VALUES (x'00000000000000000000000000000001', 'Player'), (x'00000000000000000000000000000002', 'Waiter'), (x'00000000000000000000000000000003', 'Other');
              INSERT INTO slots (id, datetime, venue, max_players, max_waitlist)
              VALUES (1, '2099-01-01T19:00:00Z', 'Court', 1, 2);
              INSERT INTO bookings (slot_id, user_id, position, is_waitlist)
-             VALUES (1, 1, 1, 0);",
+             VALUES (1, x'00000000000000000000000000000001', 1, 0);",
         )
         .execute(&pool)
         .await
@@ -780,7 +786,7 @@ mod tests {
             .uri(path)
             .header(header::COOKIE, cookie)
             .header(header::ORIGIN, origin)
-            .header("x-hoopline-user", "2")
+            .header("x-hoopline-user", "00000000-0000-0000-0000-000000000002")
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(body.to_owned()))
             .unwrap()
@@ -791,7 +797,13 @@ mod tests {
         let app = router(fixture().await);
         let response = app
             .clone()
-            .oneshot(request("GET", "/slots", "user_id=2", "", ""))
+            .oneshot(request(
+                "GET",
+                "/slots",
+                "user_id=00000000-0000-0000-0000-000000000002",
+                "",
+                "",
+            ))
             .await
             .unwrap();
         let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
@@ -802,7 +814,7 @@ mod tests {
             .oneshot(request(
                 "GET",
                 "/slots",
-                &format!("user_id=2; {token}"),
+                &format!("user_id=00000000-0000-0000-0000-000000000002; {token}"),
                 "",
                 "",
             ))
@@ -815,7 +827,10 @@ mod tests {
     async fn registration_rejects_cross_origin_and_stale_identity() {
         let pool = fixture().await;
         let app = router(pool.clone());
-        let cookie = format!("user_id=2; push_device={}", token(1));
+        let cookie = format!(
+            "user_id=00000000-0000-0000-0000-000000000002; push_device={}",
+            token(1)
+        );
         let body = subscription("https://fcm.googleapis.com/first");
         let cross = app
             .clone()
@@ -836,9 +851,10 @@ mod tests {
             "https://hoopline.example",
             &body,
         );
-        stale
-            .headers_mut()
-            .insert("x-hoopline-user", "3".parse().unwrap());
+        stale.headers_mut().insert(
+            "x-hoopline-user",
+            "00000000-0000-0000-0000-000000000003".parse().unwrap(),
+        );
         let stale = app.oneshot(stale).await.unwrap();
         assert_eq!(stale.status(), StatusCode::CONFLICT);
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM push_devices")
@@ -852,7 +868,10 @@ mod tests {
     async fn waitlist_signup_registers_only_with_same_origin_and_owned_cookie() {
         let pool = fixture().await;
         let app = router(pool.clone());
-        let cookie = format!("user_id=2; push_device={}", token(1));
+        let cookie = format!(
+            "user_id=00000000-0000-0000-0000-000000000002; push_device={}",
+            token(1)
+        );
         let body = url::form_urlencoded::Serializer::new(String::new())
             .append_pair(
                 "push_subscription",
@@ -872,20 +891,23 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body = response.into_body().collect().await.unwrap().to_bytes();
         assert!(String::from_utf8_lossy(&body).contains("Promotion alerts are on"));
-        let binding: (i64, i64) = sqlx::query_as(
+        let binding: (Uuid, i64) = sqlx::query_as(
             "SELECT d.user_id, b.is_waitlist FROM push_devices d JOIN bookings b ON b.user_id = d.user_id",
         )
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(binding, (2, 1));
+        assert_eq!(binding, (player(2), 1));
     }
 
     #[tokio::test]
     async fn device_language_follows_owned_preference_without_resetting_jobs() {
         let pool = fixture().await;
         let app = router(pool.clone());
-        let cookie = format!("user_id=2; push_device={}; hoopline_lang=de", token(1));
+        let cookie = format!(
+            "user_id=00000000-0000-0000-0000-000000000002; push_device={}; hoopline_lang=de",
+            token(1)
+        );
         let subscription = subscription("https://fcm.googleapis.com/first");
         let body = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("push_subscription", &subscription)
@@ -922,7 +944,11 @@ mod tests {
                         .header("sec-fetch-site", "same-origin")
                         .header(
                             header::COOKIE,
-                            format!("user_id={user}; push_device={}.{revision}", token(1)),
+                            format!(
+                                "user_id={}; push_device={}.{revision}",
+                                player(user),
+                                token(1)
+                            ),
                         )
                         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                         .body(Body::from("locale=en&return_to=%2Fslots"))
@@ -943,7 +969,7 @@ mod tests {
             .oneshot(request(
                 "POST",
                 "/push/subscribe?automatic=true",
-                &format!("user_id=2; push_device={}.2; hoopline_lang=de", token(1)),
+                &format!("user_id=00000000-0000-0000-0000-000000000002; push_device={}.2; hoopline_lang=de", token(1)),
                 "https://hoopline.example",
                 &subscription,
             ))
@@ -960,7 +986,10 @@ mod tests {
     #[tokio::test]
     async fn invalid_optional_signup_binding_saves_booking_with_separate_feedback() {
         let pool = fixture().await;
-        let cookie = format!("user_id=2; push_device={}", token(1));
+        let cookie = format!(
+            "user_id=00000000-0000-0000-0000-000000000002; push_device={}",
+            token(1)
+        );
         let body = url::form_urlencoded::Serializer::new(String::new())
             .append_pair(
                 "push_subscription",
@@ -983,7 +1012,7 @@ mod tests {
         assert!(body.contains("Booking saved."));
         assert!(body.contains("Alerts could not be enabled"));
         let counts: (i64, i64) = sqlx::query_as(
-            "SELECT (SELECT count(*) FROM bookings WHERE user_id = 2),
+            "SELECT (SELECT count(*) FROM bookings WHERE user_id = x'00000000000000000000000000000002'),
                     (SELECT count(*) FROM push_devices)",
         )
         .fetch_one(&pool)
@@ -996,10 +1025,19 @@ mod tests {
     async fn disabled_production_router_rejects_registration_and_issues_no_device_cookie() {
         let pool = fixture().await;
         let app = crate::app_with_pool(pool);
-        let cookie = format!("user_id=2; push_device={}", token(1));
+        let cookie = format!(
+            "user_id=00000000-0000-0000-0000-000000000002; push_device={}",
+            token(1)
+        );
         let response = app
             .clone()
-            .oneshot(request("GET", "/slots", "user_id=2", "", ""))
+            .oneshot(request(
+                "GET",
+                "/slots",
+                "user_id=00000000-0000-0000-0000-000000000002",
+                "",
+                "",
+            ))
             .await
             .unwrap();
         assert!(!response.headers().contains_key(header::SET_COOKIE));
@@ -1020,7 +1058,10 @@ mod tests {
     async fn registration_disable_and_explicit_reenable_are_owned_and_idempotent() {
         let pool = fixture().await;
         let app = router(pool.clone());
-        let cookie = format!("user_id=2; push_device={}", token(1));
+        let cookie = format!(
+            "user_id=00000000-0000-0000-0000-000000000002; push_device={}",
+            token(1)
+        );
         let body = subscription("https://fcm.googleapis.com/first");
         let origin = "https://hoopline.example";
         let response = app
@@ -1038,7 +1079,10 @@ mod tests {
         let status: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(status["state"], "registered");
         assert!(!String::from_utf8_lossy(&bytes).contains("fcm.googleapis.com"));
-        let thief = format!("user_id=2; push_device={}", token(2));
+        let thief = format!(
+            "user_id=00000000-0000-0000-0000-000000000002; push_device={}",
+            token(2)
+        );
         let response = app
             .clone()
             .oneshot(request("POST", "/push/subscribe", &thief, origin, &body))
@@ -1086,7 +1130,10 @@ mod tests {
     async fn test_alert_requires_owned_registration_and_is_rate_limited() {
         let pool = fixture().await;
         let app = router(pool.clone());
-        let cookie = format!("user_id=2; push_device={}", token(1));
+        let cookie = format!(
+            "user_id=00000000-0000-0000-0000-000000000002; push_device={}",
+            token(1)
+        );
         let origin = "https://hoopline.example";
         let body = subscription("https://fcm.googleapis.com/first");
         let response = app
@@ -1095,7 +1142,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let thief = format!("user_id=2; push_device={}", token(2));
+        let thief = format!(
+            "user_id=00000000-0000-0000-0000-000000000002; push_device={}",
+            token(2)
+        );
         let response = app
             .clone()
             .oneshot(request("POST", "/push/test", &thief, origin, ""))
@@ -1126,30 +1176,33 @@ mod tests {
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
         for n in 1..=2 {
             let device = binding(n, &format!("https://fcm.googleapis.com/{n}"));
-            super::bind(&mut tx, 2, &device).await.unwrap();
+            super::bind(&mut tx, player(2), &device).await.unwrap();
         }
         sqlx::raw_sql(
             "UPDATE push_devices SET enabled = 0 WHERE id = 1;
              INSERT INTO push_jobs (kind, device_id, generation, user_id, created_at, next_attempt_at, expires_at)
-             VALUES ('test', 1, 0, 2, 0, 0, 9999999999),
-                    ('test', 2, 0, 2, 0, 0, 9999999999);",
+             VALUES ('test', 1, 0, x'00000000000000000000000000000002', 0, 0, 9999999999),
+                    ('test', 2, 0, x'00000000000000000000000000000002', 0, 0, 9999999999);",
         )
         .execute(&mut *tx)
         .await
         .unwrap();
         tx.commit().await.unwrap();
-        let cookie = format!("user_id=2; push_device={}", token(1));
+        let cookie = format!(
+            "user_id=00000000-0000-0000-0000-000000000002; push_device={}",
+            token(1)
+        );
         let response = crate::app_with_pool(pool.clone())
             .oneshot(request("POST", "/users/logout", &cookie, "", ""))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        let devices: Vec<(Option<i64>, i64, i64)> =
+        let devices: Vec<(Option<Uuid>, i64, i64)> =
             sqlx::query_as("SELECT user_id, enabled, generation FROM push_devices ORDER BY id")
                 .fetch_all(&pool)
                 .await
                 .unwrap();
-        assert_eq!(devices, vec![(None, 0, 1), (Some(2), 1, 0)]);
+        assert_eq!(devices, vec![(None, 0, 1), (Some(player(2)), 1, 0)]);
         let jobs: Vec<String> = sqlx::query_scalar("SELECT status FROM push_jobs ORDER BY id")
             .fetch_all(&pool)
             .await
@@ -1161,7 +1214,10 @@ mod tests {
     async fn logout_fences_old_enrollment_even_before_first_registration() {
         let pool = fixture().await;
         let app = router(pool.clone());
-        let old_cookie = format!("user_id=2; push_device={}", token(1));
+        let old_cookie = format!(
+            "user_id=00000000-0000-0000-0000-000000000002; push_device={}",
+            token(1)
+        );
         let origin = "https://hoopline.example";
         let body = subscription("https://fcm.googleapis.com/first");
         let logout = app
@@ -1191,27 +1247,31 @@ mod tests {
         assert_eq!(stale.status(), StatusCode::BAD_REQUEST);
         let old_binding = Binding::parse(&token(1), &body, super::Locale::En).unwrap();
         assert_eq!(
-            signup_with_push(&pool, 1, 2, Some(&old_binding))
+            signup_with_push(&pool, 1, player(2), Some(&old_binding))
                 .await
                 .unwrap(),
             (SignupOutcome::AddedWaitlist, Some(BindOutcome::Unavailable))
         );
-        let new_cookie = format!("user_id=3; {new_device}");
+        let new_cookie = format!("user_id=00000000-0000-0000-0000-000000000003; {new_device}");
         let mut enrollment = request("POST", "/push/subscribe", &new_cookie, origin, &body);
-        enrollment
-            .headers_mut()
-            .insert("x-hoopline-user", "3".parse().unwrap());
+        enrollment.headers_mut().insert(
+            "x-hoopline-user",
+            "00000000-0000-0000-0000-000000000003".parse().unwrap(),
+        );
         let fresh = app.clone().oneshot(enrollment).await.unwrap();
         assert_eq!(fresh.status(), StatusCode::OK);
-        let owner: i64 = sqlx::query_scalar("SELECT user_id FROM push_devices")
+        let owner: Uuid = sqlx::query_scalar("SELECT user_id FROM push_devices")
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(owner, 3);
+        assert_eq!(owner, player(3));
 
         // Simulate an identity change after the browser did not retain the
         // reissued revision. It must still detach the current binding.
-        let stale_cookie = format!("user_id=3; push_device={}", token(1));
+        let stale_cookie = format!(
+            "user_id=00000000-0000-0000-0000-000000000003; push_device={}",
+            token(1)
+        );
         let logout = app
             .oneshot(request("POST", "/users/logout", &stale_cookie, "", ""))
             .await
@@ -1227,7 +1287,7 @@ mod tests {
                     .unwrap()
                     .starts_with(&format!("push_device={}.2;", token(1))))
         );
-        let owner: Option<i64> = sqlx::query_scalar("SELECT user_id FROM push_devices")
+        let owner: Option<Uuid> = sqlx::query_scalar("SELECT user_id FROM push_devices")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -1275,16 +1335,20 @@ mod tests {
     async fn waitlist_registration_is_atomic_with_promotion() {
         let pool = fixture().await;
         let binding = binding(1, "https://fcm.googleapis.com/first");
-        let result = signup_with_push(&pool, 1, 2, Some(&binding)).await.unwrap();
+        let result = signup_with_push(&pool, 1, player(2), Some(&binding))
+            .await
+            .unwrap();
         assert_eq!(
             result,
             (SignupOutcome::AddedWaitlist, Some(BindOutcome::Registered))
         );
-        cancel_booking_for_slot(&pool, 1, 1).await.unwrap();
-        let jobs: i64 = sqlx::query_scalar("SELECT count(*) FROM push_jobs WHERE user_id = 2")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        cancel_booking_for_slot(&pool, 1, player(1)).await.unwrap();
+        let jobs: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM push_jobs WHERE user_id = x'00000000000000000000000000000002'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(jobs, 1);
     }
 
@@ -1296,7 +1360,9 @@ mod tests {
             .await
             .unwrap();
         let binding = binding(1, "https://fcm.googleapis.com/first");
-        let result = signup_with_push(&pool, 1, 2, Some(&binding)).await.unwrap();
+        let result = signup_with_push(&pool, 1, player(2), Some(&binding))
+            .await
+            .unwrap();
         assert_eq!(result, (SignupOutcome::AddedPlayer, None));
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM push_devices")
             .fetch_one(&pool)
@@ -1309,13 +1375,17 @@ mod tests {
     async fn rejected_signups_never_bind_a_device() {
         let pool = fixture().await;
         let binding = binding(1, "https://fcm.googleapis.com/first");
-        let duplicate = signup_with_push(&pool, 1, 1, Some(&binding)).await.unwrap();
+        let duplicate = signup_with_push(&pool, 1, player(1), Some(&binding))
+            .await
+            .unwrap();
         assert_eq!(duplicate, (SignupOutcome::AlreadySignedUp, None));
         sqlx::query("UPDATE slots SET max_waitlist = 0 WHERE id = 1")
             .execute(&pool)
             .await
             .unwrap();
-        let full = signup_with_push(&pool, 1, 2, Some(&binding)).await.unwrap();
+        let full = signup_with_push(&pool, 1, player(2), Some(&binding))
+            .await
+            .unwrap();
         assert_eq!(full, (SignupOutcome::Full, None));
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM push_devices")
             .fetch_one(&pool)
@@ -1329,8 +1399,8 @@ mod tests {
         let pool = fixture().await;
         let first = binding(1, "https://fcm.googleapis.com/first");
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-        super::bind(&mut tx, 2, &first).await.unwrap();
-        super::bind(&mut tx, 2, &first).await.unwrap();
+        super::bind(&mut tx, player(2), &first).await.unwrap();
+        super::bind(&mut tx, player(2), &first).await.unwrap();
         let generation: i64 = sqlx::query_scalar("SELECT generation FROM push_devices")
             .fetch_one(&mut *tx)
             .await
@@ -1338,13 +1408,13 @@ mod tests {
         assert_eq!(generation, 0);
         sqlx::query(
             "INSERT INTO push_jobs (kind, device_id, generation, user_id, created_at, next_attempt_at, expires_at)
-             VALUES ('test', 1, 0, 2, 0, 0, 9999999999)",
+             VALUES ('test', 1, 0, x'00000000000000000000000000000002', 0, 0, 9999999999)",
         )
         .execute(&mut *tx)
         .await
         .unwrap();
         let changed = binding(1, "https://fcm.googleapis.com/second");
-        super::bind(&mut tx, 2, &changed).await.unwrap();
+        super::bind(&mut tx, player(2), &changed).await.unwrap();
         let result: (i64, String) = sqlx::query_as(
             "SELECT d.generation, j.status FROM push_devices d JOIN push_jobs j ON j.device_id = d.id",
         )
@@ -1360,21 +1430,21 @@ mod tests {
         let pool = fixture().await;
         let first = binding(1, "https://fcm.googleapis.com/first");
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-        super::bind(&mut tx, 3, &first).await.unwrap();
+        super::bind(&mut tx, player(3), &first).await.unwrap();
         tx.commit().await.unwrap();
         let collision = binding(2, "https://fcm.googleapis.com/first");
-        let result = signup_with_push(&pool, 1, 2, Some(&collision))
+        let result = signup_with_push(&pool, 1, player(2), Some(&collision))
             .await
             .unwrap();
         assert_eq!(
             result,
             (SignupOutcome::AddedWaitlist, Some(BindOutcome::Unavailable))
         );
-        let owner: i64 = sqlx::query_scalar("SELECT user_id FROM push_devices")
+        let owner: Uuid = sqlx::query_scalar("SELECT user_id FROM push_devices")
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(owner, 3);
+        assert_eq!(owner, player(3));
     }
 
     #[tokio::test]
@@ -1382,13 +1452,15 @@ mod tests {
         let pool = fixture().await;
         let first = binding(1, "https://fcm.googleapis.com/first");
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-        super::bind(&mut tx, 2, &first).await.unwrap();
+        super::bind(&mut tx, player(2), &first).await.unwrap();
         tx.commit().await.unwrap();
         sqlx::query("UPDATE push_devices SET enabled = 0")
             .execute(&pool)
             .await
             .unwrap();
-        let result = signup_with_push(&pool, 1, 2, Some(&first)).await.unwrap();
+        let result = signup_with_push(&pool, 1, player(2), Some(&first))
+            .await
+            .unwrap();
         assert_eq!(
             result,
             (SignupOutcome::AddedWaitlist, Some(BindOutcome::Unavailable))
@@ -1403,13 +1475,13 @@ mod tests {
         for n in 2..=6 {
             let other = binding(n, &format!("https://fcm.googleapis.com/{n}"));
             assert_eq!(
-                super::bind(&mut tx, 3, &other).await.unwrap(),
+                super::bind(&mut tx, player(3), &other).await.unwrap(),
                 BindOutcome::Registered
             );
         }
         let extra = binding(7, "https://fcm.googleapis.com/extra");
         assert_eq!(
-            super::bind(&mut tx, 3, &extra).await.unwrap(),
+            super::bind(&mut tx, player(3), &extra).await.unwrap(),
             BindOutcome::Unavailable
         );
         tx.commit().await.unwrap();
@@ -1427,7 +1499,9 @@ mod tests {
         .await
         .unwrap();
         let binding = binding(7, "https://fcm.googleapis.com/extra");
-        let result = signup_with_push(&pool, 1, 2, Some(&binding)).await.unwrap();
+        let result = signup_with_push(&pool, 1, player(2), Some(&binding))
+            .await
+            .unwrap();
         assert_eq!(
             result,
             (SignupOutcome::AddedWaitlist, Some(BindOutcome::Unavailable))
@@ -1451,13 +1525,17 @@ mod tests {
         .unwrap();
         let binding = binding(1, "https://fcm.googleapis.com/first");
         assert_eq!(
-            signup_with_push(&pool, 1, 2, Some(&binding)).await.unwrap(),
+            signup_with_push(&pool, 1, player(2), Some(&binding))
+                .await
+                .unwrap(),
             (SignupOutcome::AddedWaitlist, Some(BindOutcome::Unavailable))
         );
-        let bookings: i64 = sqlx::query_scalar("SELECT count(*) FROM bookings WHERE user_id = 2")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let bookings: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM bookings WHERE user_id = x'00000000000000000000000000000002'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         let activity: i64 = sqlx::query_scalar("SELECT count(*) FROM activity_log")
             .fetch_one(&pool)
             .await

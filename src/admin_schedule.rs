@@ -10,6 +10,7 @@ use axum::{
 use chrono::{NaiveTime, Timelike};
 use serde::Deserialize;
 use sqlx::{Row, SqlitePool};
+use uuid::Uuid;
 
 use crate::{
     db::GenerationWarning,
@@ -43,7 +44,7 @@ struct SchedulePage {
     lang: Language,
     title: &'static str,
     theme_awards: Vec<themes::Award>,
-    user_id: i64,
+    user_id: Uuid,
     schedules: Vec<Schedule>,
     release: String,
     release_revision: i64,

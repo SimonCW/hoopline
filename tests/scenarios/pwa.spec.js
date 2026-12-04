@@ -304,8 +304,8 @@ test.describe('joining a full game', () => {
         await expect(actor.card.locator('[data-waitlist-alerts]')).toBeVisible();
         await actor.page.evaluate(() => window.finishSubscription());
       }
-      await expect.poll(() => app.query('SELECT user_id FROM push_devices WHERE endpoint IS NOT NULL'))
-        .toEqual([{ user_id: 1001 }]);
+      await expect.poll(() => app.query('SELECT lower(hex(user_id)) AS user_id FROM push_devices WHERE endpoint IS NOT NULL'))
+        .toEqual([{ user_id: '000000000000000000000000000003e9' }]);
       await expect(actor.card.locator('[data-waitlist-alerts]')).toBeHidden();
       expect(await actor.page.evaluate(() => window.permissionRequests)).toBe(0);
       expect(subscriptions).toEqual(stall ? ['?automatic=true'] : []);
@@ -442,12 +442,12 @@ test('identity refresh replaces the device status and displayed member', async (
     json: { available: true, state, public_key: 'AQID' },
   }));
   await actor.page.reload();
-  await expect(actor.page.locator('#push-controls')).toHaveAttribute('data-user-id', '1001');
+  await expect(actor.page.locator('#push-controls')).toHaveAttribute('data-user-id', '00000000-0000-0000-0000-0000000003e9');
   state = 'unregistered';
-  await actor.context.addCookies([{ name: 'user_id', value: '1002', url: app.baseURL }]);
+  await actor.context.addCookies([{ name: 'user_id', value: '00000000-0000-0000-0000-0000000003ea', url: app.baseURL }]);
   await actor.page.getByRole('button', { name: 'Refresh slots' }).click();
   await expect(actor.page.locator('.identity-name')).toHaveText('Scenario Bob');
-  await expect(actor.page.locator('#push-controls')).toHaveAttribute('data-user-id', '1002');
+  await expect(actor.page.locator('#push-controls')).toHaveAttribute('data-user-id', '00000000-0000-0000-0000-0000000003ea');
   await expect(actor.page.locator('#push-controls')).toBeHidden();
 });
 

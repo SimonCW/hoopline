@@ -61,7 +61,7 @@ test('admin pages keep German through login, updates, and validation', async ({ 
   await page.getByRole('button', { name: 'Freigabezeit speichern' }).click();
   await expect(page.getByRole('heading', { name: 'Freigabe am Sonntag' })).toBeVisible();
   const error = await page.request.post('/admin/release-time', {
-    headers: { 'X-Hoopline-User': '1' },
+    headers: { 'X-Hoopline-User': '00000000-0000-0000-0000-000000000001' },
     form: { sunday_release_time: '02:00', revision: '1' },
   });
   expect(error.status()).toBe(400);

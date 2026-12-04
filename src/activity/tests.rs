@@ -1,11 +1,16 @@
 use chrono::{DateTime, Utc};
 use sqlx::{Row, SqlitePool};
+use uuid::Uuid;
 
 use super::{
     ActivityKind, BookingActivity, BookingDetails, BookingList, BookingsChoice, ExtraDetails,
     GameEditDetails, RemovalReason, record_booking_at,
 };
 use crate::db::{self, CancelOutcome, SignupOutcome};
+
+const fn player(n: u128) -> Uuid {
+    Uuid::from_u128(n)
+}
 
 async fn fixture() -> SqlitePool {
     let pool = db::init_pool("sqlite::memory:").await.unwrap();
@@ -15,7 +20,7 @@ async fn fixture() -> SqlitePool {
 
 async fn seed(pool: &SqlitePool) {
     sqlx::raw_sql(
-        "INSERT INTO users (id, name) VALUES (1, 'Alex'), (2, 'Ben'), (3, 'Chris'), (4, 'Admin');
+        "INSERT INTO users (id, name) VALUES (x'00000000000000000000000000000001', 'Alex'), (x'00000000000000000000000000000002', 'Ben'), (x'00000000000000000000000000000003', 'Chris'), (x'00000000000000000000000000000004', 'Admin');
          INSERT INTO slots (id, datetime, venue, max_players, max_waitlist)
          VALUES (1, '2099-07-01T22:30:00Z', 'Court', 1, 1);",
     )
@@ -45,11 +50,13 @@ async fn signup_and_cancellation_keep_booking_snapshots() {
     let pool = fixture().await;
     let before = Utc::now();
     assert_eq!(
-        db::signup_for_slot(&pool, 1, 1).await.unwrap(),
+        db::signup_for_slot(&pool, 1, player(1)).await.unwrap(),
         SignupOutcome::AddedPlayer
     );
     assert_eq!(
-        db::cancel_booking_for_slot(&pool, 1, 1).await.unwrap(),
+        db::cancel_booking_for_slot(&pool, 1, player(1))
+            .await
+            .unwrap(),
         CancelOutcome::Cancelled
     );
     let rows = sqlx::query("SELECT * FROM activity_log ORDER BY id")
@@ -60,8 +67,8 @@ async fn signup_and_cancellation_keep_booking_snapshots() {
     for (row, kind) in rows.iter().zip(["booking.signed_up", "booking.cancelled"]) {
         assert_eq!(row.get::<String, _>("kind"), kind);
         assert_eq!(row.get::<i64, _>("schema_version"), 1);
-        assert_eq!(row.get::<i64, _>("actor_user_id"), 1);
-        assert_eq!(row.get::<i64, _>("subject_user_id"), 1);
+        assert_eq!(row.get::<Uuid, _>("actor_user_id"), player(1));
+        assert_eq!(row.get::<Uuid, _>("subject_user_id"), player(1));
         assert_eq!(row.get::<String, _>("actor_name"), "Alex");
         assert_eq!(row.get::<String, _>("subject_name"), "Alex");
         assert_eq!(row.get::<i64, _>("slot_id"), 1);
@@ -86,12 +93,14 @@ async fn signup_and_cancellation_keep_booking_snapshots() {
 #[tokio::test]
 async fn cancellation_links_automatic_promotion_to_the_correct_actor() {
     let pool = fixture().await;
-    db::signup_for_slot(&pool, 1, 1).await.unwrap();
+    db::signup_for_slot(&pool, 1, player(1)).await.unwrap();
     assert_eq!(
-        db::signup_for_slot(&pool, 1, 2).await.unwrap(),
+        db::signup_for_slot(&pool, 1, player(2)).await.unwrap(),
         SignupOutcome::AddedWaitlist
     );
-    db::cancel_booking_for_slot(&pool, 1, 1).await.unwrap();
+    db::cancel_booking_for_slot(&pool, 1, player(1))
+        .await
+        .unwrap();
     let rows = sqlx::query("SELECT * FROM activity_log ORDER BY id")
         .fetch_all(&pool)
         .await
@@ -99,22 +108,24 @@ async fn cancellation_links_automatic_promotion_to_the_correct_actor() {
     assert_eq!(rows.len(), 4);
     let promotion = &rows[3];
     assert_eq!(promotion.get::<String, _>("kind"), "booking.promoted");
-    assert_eq!(promotion.get::<i64, _>("actor_user_id"), 1);
-    assert_eq!(promotion.get::<i64, _>("subject_user_id"), 2);
+    assert_eq!(promotion.get::<Uuid, _>("actor_user_id"), player(1));
+    assert_eq!(promotion.get::<Uuid, _>("subject_user_id"), player(2));
     let details: BookingDetails =
         serde_json::from_str(&promotion.get::<String, _>("details")).unwrap();
     assert_eq!(details.list, BookingList::Waitlist);
     assert_eq!(details.caused_by_activity_id, Some(rows[2].get("id")));
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
-    assert_eq!(slot.player_ids(), vec![2]);
+    assert_eq!(slot.player_ids(), vec![player(2)]);
 }
 
 #[tokio::test]
 async fn waitlist_cancellation_is_not_a_player_cancellation() {
     let pool = fixture().await;
-    db::signup_for_slot(&pool, 1, 1).await.unwrap();
-    db::signup_for_slot(&pool, 1, 2).await.unwrap();
-    db::cancel_booking_for_slot(&pool, 1, 2).await.unwrap();
+    db::signup_for_slot(&pool, 1, player(1)).await.unwrap();
+    db::signup_for_slot(&pool, 1, player(2)).await.unwrap();
+    db::cancel_booking_for_slot(&pool, 1, player(2))
+        .await
+        .unwrap();
     let details: String =
         sqlx::query_scalar("SELECT details FROM activity_log WHERE kind = 'booking.cancelled'")
             .fetch_one(&pool)
@@ -128,26 +139,30 @@ async fn waitlist_cancellation_is_not_a_player_cancellation() {
 #[tokio::test]
 async fn rejected_and_repeated_actions_do_not_create_activity() {
     let pool = fixture().await;
-    db::signup_for_slot(&pool, 1, 1).await.unwrap();
+    db::signup_for_slot(&pool, 1, player(1)).await.unwrap();
     assert_eq!(
-        db::signup_for_slot(&pool, 1, 1).await.unwrap(),
+        db::signup_for_slot(&pool, 1, player(1)).await.unwrap(),
         SignupOutcome::AlreadySignedUp
     );
-    db::signup_for_slot(&pool, 1, 2).await.unwrap();
+    db::signup_for_slot(&pool, 1, player(2)).await.unwrap();
     assert_eq!(
-        db::signup_for_slot(&pool, 1, 3).await.unwrap(),
+        db::signup_for_slot(&pool, 1, player(3)).await.unwrap(),
         SignupOutcome::Full
     );
     assert_eq!(
-        db::signup_for_slot(&pool, 999, 3).await.unwrap(),
+        db::signup_for_slot(&pool, 999, player(3)).await.unwrap(),
         SignupOutcome::SlotNotFound
     );
     assert_eq!(
-        db::cancel_booking_for_slot(&pool, 1, 3).await.unwrap(),
+        db::cancel_booking_for_slot(&pool, 1, player(3))
+            .await
+            .unwrap(),
         CancelOutcome::NotSignedUp
     );
     assert_eq!(
-        db::cancel_booking_for_slot(&pool, 999, 3).await.unwrap(),
+        db::cancel_booking_for_slot(&pool, 999, player(3))
+            .await
+            .unwrap(),
         CancelOutcome::SlotNotFound
     );
     sqlx::query("UPDATE slots SET datetime = '2000-01-01T00:00:00Z'")
@@ -155,7 +170,7 @@ async fn rejected_and_repeated_actions_do_not_create_activity() {
         .await
         .unwrap();
     assert_eq!(
-        db::signup_for_slot(&pool, 1, 3).await.unwrap(),
+        db::signup_for_slot(&pool, 1, player(3)).await.unwrap(),
         SignupOutcome::Started
     );
     assert_eq!(count(&pool).await, 2);
@@ -171,7 +186,7 @@ async fn activity_failure_rolls_back_signup_and_cancellation() {
     .execute(&pool)
     .await
     .unwrap();
-    assert_trigger_failure(db::signup_for_slot(&pool, 1, 1).await);
+    assert_trigger_failure(db::signup_for_slot(&pool, 1, player(1)).await);
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
     assert_eq!(slot.players.len(), 0);
     assert_eq!(slot.revision, 0);
@@ -179,8 +194,8 @@ async fn activity_failure_rolls_back_signup_and_cancellation() {
         .execute(&pool)
         .await
         .unwrap();
-    db::signup_for_slot(&pool, 1, 1).await.unwrap();
-    db::signup_for_slot(&pool, 1, 2).await.unwrap();
+    db::signup_for_slot(&pool, 1, player(1)).await.unwrap();
+    db::signup_for_slot(&pool, 1, player(2)).await.unwrap();
     // Fail the second event, after the cancellation has already been recorded.
     sqlx::raw_sql(
         "CREATE TRIGGER reject_promotion BEFORE INSERT ON activity_log
@@ -190,10 +205,10 @@ async fn activity_failure_rolls_back_signup_and_cancellation() {
     .execute(&pool)
     .await
     .unwrap();
-    assert_trigger_failure(db::cancel_booking_for_slot(&pool, 1, 1).await);
+    assert_trigger_failure(db::cancel_booking_for_slot(&pool, 1, player(1)).await);
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
-    assert_eq!(slot.player_ids(), vec![1]);
-    assert_eq!(slot.waitlist_ids(), vec![2]);
+    assert_eq!(slot.player_ids(), vec![player(1)]);
+    assert_eq!(slot.waitlist_ids(), vec![player(2)]);
     assert_eq!(slot.revision, 2);
     assert_eq!(count(&pool).await, 2);
 }
@@ -204,10 +219,10 @@ async fn history_survives_edits_deletion_and_restart() {
     let url = format!("sqlite://{}", dir.path().join("activity.db").display());
     let pool = db::init_pool(&url).await.unwrap();
     seed(&pool).await;
-    db::signup_for_slot(&pool, 1, 1).await.unwrap();
+    db::signup_for_slot(&pool, 1, player(1)).await.unwrap();
     sqlx::raw_sql(
         "UPDATE slots SET datetime = '2099-08-01T10:00:00Z', venue = 'Other court';
-         UPDATE users SET name = 'New name' WHERE id = 1;
+         UPDATE users SET name = 'New name' WHERE id = x'00000000000000000000000000000001';
          DELETE FROM bookings;
          DELETE FROM slots;
          DELETE FROM users;",
@@ -219,7 +234,7 @@ async fn history_survives_edits_deletion_and_restart() {
     let pool = db::init_pool(&url).await.unwrap();
     // Reuse the member and game IDs. Old events must not attach to these records.
     seed(&pool).await;
-    db::signup_for_slot(&pool, 1, 1).await.unwrap();
+    db::signup_for_slot(&pool, 1, player(1)).await.unwrap();
     let row = sqlx::query("SELECT * FROM activity_log ORDER BY id LIMIT 1")
         .fetch_one(&pool)
         .await
@@ -227,15 +242,15 @@ async fn history_survives_edits_deletion_and_restart() {
     assert_eq!(row.get::<String, _>("subject_name"), "Alex");
     assert_eq!(row.get::<String, _>("venue"), "Court");
     assert_eq!(row.get::<String, _>("slot_local_date"), "2099-07-02");
-    assert_eq!(row.get::<Option<i64>, _>("subject_user_id"), None);
-    assert_eq!(row.get::<Option<i64>, _>("actor_user_id"), None);
+    assert_eq!(row.get::<Option<Uuid>, _>("subject_user_id"), None);
+    assert_eq!(row.get::<Option<Uuid>, _>("actor_user_id"), None);
     assert_eq!(row.get::<Option<i64>, _>("slot_id"), None);
-    let new_subject: i64 =
+    let new_subject: Uuid =
         sqlx::query_scalar("SELECT subject_user_id FROM activity_log ORDER BY id DESC LIMIT 1")
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(new_subject, 1);
+    assert_eq!(new_subject, player(1));
 }
 
 #[tokio::test]
@@ -245,8 +260,8 @@ async fn concurrent_duplicate_signups_create_one_event() {
     let pool = db::init_pool(&url).await.unwrap();
     seed(&pool).await;
     let (first, second) = tokio::join!(
-        db::signup_for_slot(&pool, 1, 1),
-        db::signup_for_slot(&pool, 1, 1),
+        db::signup_for_slot(&pool, 1, player(1)),
+        db::signup_for_slot(&pool, 1, player(1)),
     );
     let outcomes = [first.unwrap(), second.unwrap()];
     assert!(outcomes.contains(&SignupOutcome::AddedPlayer));
@@ -276,10 +291,14 @@ async fn same_second_rebooking_has_a_new_lifecycle() {
     .execute(&pool)
     .await
     .unwrap();
-    db::signup_for_slot(&pool, 1, 1).await.unwrap();
-    db::cancel_booking_for_slot(&pool, 1, 1).await.unwrap();
-    db::signup_for_slot(&pool, 1, 1).await.unwrap();
-    db::cancel_booking_for_slot(&pool, 1, 1).await.unwrap();
+    db::signup_for_slot(&pool, 1, player(1)).await.unwrap();
+    db::cancel_booking_for_slot(&pool, 1, player(1))
+        .await
+        .unwrap();
+    db::signup_for_slot(&pool, 1, player(1)).await.unwrap();
+    db::cancel_booking_for_slot(&pool, 1, player(1))
+        .await
+        .unwrap();
     let details = booking_details(&pool).await;
     assert_eq!(details.len(), 4);
     assert_eq!(details[0].booking_id, details[1].booking_id);
@@ -296,7 +315,7 @@ async fn booking_constraints_hold_and_ids_are_never_reused() {
     for (user, position) in [(1, 1), (2, 2), (3, 3)] {
         let id: i64 = sqlx::query_scalar(insert)
             .bind(1)
-            .bind(user)
+            .bind(player(user))
             .bind(position)
             .fetch_one(&pool)
             .await
@@ -312,7 +331,7 @@ async fn booking_constraints_hold_and_ids_are_never_reused() {
     // A member has at most one booking per game.
     let duplicate = sqlx::query_scalar(insert)
         .bind(1)
-        .bind(1)
+        .bind(player(1))
         .bind(4)
         .fetch_one(&pool)
         .await;
@@ -321,7 +340,7 @@ async fn booking_constraints_hold_and_ids_are_never_reused() {
     for (slot, user) in [(999, 4), (1, 999)] {
         let orphan = sqlx::query_scalar(insert)
             .bind(slot)
-            .bind(user)
+            .bind(player(user))
             .bind(4)
             .fetch_one(&pool)
             .await;
@@ -338,7 +357,7 @@ async fn booking_constraints_hold_and_ids_are_never_reused() {
         .unwrap();
     let new_id: i64 = sqlx::query_scalar(insert)
         .bind(1)
-        .bind(1)
+        .bind(player(1))
         .bind(1)
         .fetch_one(&pool)
         .await
@@ -352,8 +371,8 @@ async fn record_cancellation_at(pool: &SqlitePool, occurred_at: &str) {
         &mut tx,
         BookingActivity {
             kind: ActivityKind::Cancelled,
-            actor_user_id: 1,
-            subject_user_id: 1,
+            actor_user_id: player(1),
+            subject_user_id: player(1),
             slot_id: 1,
             caused_by_activity_id: None,
             extra: ExtraDetails::default(),
@@ -381,7 +400,7 @@ async fn snapshots_use_berlin_dates_in_winter_summer_and_dst_transitions() {
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO bookings (slot_id, user_id, position) VALUES (1, 1, 1)")
+        sqlx::query("INSERT INTO bookings (slot_id, user_id, position) VALUES (1, x'00000000000000000000000000000001', 1)")
             .execute(&pool)
             .await
             .unwrap();
@@ -429,14 +448,14 @@ async fn documented_query_counts_only_game_day_player_cancellations_within_two_h
             .await
             .unwrap();
         sqlx::query(
-            "INSERT INTO bookings (slot_id, user_id, position, is_waitlist) VALUES (1, 1, 1, ?)",
+            "INSERT INTO bookings (slot_id, user_id, position, is_waitlist) VALUES (1, x'00000000000000000000000000000001', 1, ?)",
         )
         .bind(waitlist)
         .execute(&pool)
         .await
         .unwrap();
         record_cancellation_at(&pool, cancellation).await;
-        let results: Vec<(i64, i64)> = sqlx::query_as(query).fetch_all(&pool).await.unwrap();
+        let results: Vec<(Uuid, i64)> = sqlx::query_as(query).fetch_all(&pool).await.unwrap();
         let actual = results.first().map_or(0, |(_, count)| *count);
         assert_eq!(
             actual, expected,
@@ -445,11 +464,13 @@ async fn documented_query_counts_only_game_day_player_cancellations_within_two_h
     }
 }
 
-const ADMIN: i64 = 4;
+const ADMIN: Uuid = player(4);
 const ADMIN_ID: db::AdminId = db::AdminId(ADMIN);
 
 /// Returns `(id, kind, actor, actor_name, subject, subject_name, details)` of booking rows in log order.
-async fn logged(pool: &SqlitePool) -> Vec<(i64, String, i64, String, i64, String, BookingDetails)> {
+async fn logged(
+    pool: &SqlitePool,
+) -> Vec<(i64, String, Uuid, String, Uuid, String, BookingDetails)> {
     sqlx::query(
         "SELECT id, kind, actor_user_id, actor_name, subject_user_id, subject_name, details
          FROM activity_log WHERE kind != 'admin.game_edited' ORDER BY id",
@@ -482,7 +503,7 @@ async fn member_kinds(pool: &SqlitePool) -> i64 {
 #[tokio::test]
 async fn admin_add_records_the_admin_and_the_added_member() {
     let pool = fixture().await;
-    db::admin_add_member(&pool, ADMIN_ID, 1, 1, 0, db::RosterList::Players)
+    db::admin_add_member(&pool, ADMIN_ID, 1, player(1), 0, db::RosterList::Players)
         .await
         .unwrap();
     let rows = logged(&pool).await;
@@ -492,7 +513,7 @@ async fn admin_add_records_the_admin_and_the_added_member() {
         (kind.as_str(), *actor, actor_name.as_str()),
         ("admin.added", ADMIN, "Admin")
     );
-    assert_eq!((*subject, subject_name.as_str()), (1, "Alex"));
+    assert_eq!((*subject, subject_name.as_str()), (player(1), "Alex"));
     assert_eq!(details.list, BookingList::Players);
     assert_eq!(details.position, 1);
     assert_eq!(details.caused_by_activity_id, None);
@@ -507,17 +528,17 @@ async fn admin_add_records_the_admin_and_the_added_member() {
 #[tokio::test]
 async fn admin_removal_records_removal_and_linked_automatic_promotion() {
     let pool = fixture().await;
-    db::signup_for_slot(&pool, 1, 1).await.unwrap();
-    db::signup_for_slot(&pool, 1, 2).await.unwrap();
+    db::signup_for_slot(&pool, 1, player(1)).await.unwrap();
+    db::signup_for_slot(&pool, 1, player(2)).await.unwrap();
     assert_eq!(
-        db::cancel_booking_checked(&pool, ADMIN_ID, 1, 1, Some(0))
+        db::cancel_booking_checked(&pool, ADMIN_ID, 1, player(1), Some(0))
             .await
             .unwrap(),
         CancelOutcome::Stale
     );
     assert_eq!(count(&pool).await, 2);
     assert_eq!(
-        db::cancel_booking_checked(&pool, ADMIN_ID, 1, 1, Some(2))
+        db::cancel_booking_checked(&pool, ADMIN_ID, 1, player(1), Some(2))
             .await
             .unwrap(),
         CancelOutcome::Cancelled
@@ -529,29 +550,29 @@ async fn admin_removal_records_removal_and_linked_automatic_promotion() {
         (kind.as_str(), *actor, actor_name.as_str()),
         ("admin.removed", ADMIN, "Admin")
     );
-    assert_eq!((*subject, subject_name.as_str()), (1, "Alex"));
+    assert_eq!((*subject, subject_name.as_str()), (player(1), "Alex"));
     // The snapshot is taken before the delete.
     assert_eq!((details.list, details.position), (BookingList::Players, 1));
     assert_eq!(details.booking_id, rows[0].6.booking_id);
     assert_eq!(details.caused_by_activity_id, None);
     let (_, kind, actor, _, subject, subject_name, details) = &rows[3];
     assert_eq!((kind.as_str(), *actor), ("admin.auto_promoted", ADMIN));
-    assert_eq!((*subject, subject_name.as_str()), (2, "Ben"));
+    assert_eq!((*subject, subject_name.as_str()), (player(2), "Ben"));
     // The snapshot is taken before the update.
     assert_eq!((details.list, details.position), (BookingList::Waitlist, 1));
     assert_eq!(details.caused_by_activity_id, Some(*removal_id));
     // Admin actions never use the member kinds that theme awards read.
     assert_eq!(member_kinds(&pool).await, 2);
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
-    assert_eq!(slot.player_ids(), vec![2]);
+    assert_eq!(slot.player_ids(), vec![player(2)]);
 }
 
 #[tokio::test]
 async fn admin_waitlist_removal_does_not_promote() {
     let pool = fixture().await;
-    db::signup_for_slot(&pool, 1, 1).await.unwrap();
-    db::signup_for_slot(&pool, 1, 2).await.unwrap();
-    db::cancel_booking_checked(&pool, ADMIN_ID, 1, 2, None)
+    db::signup_for_slot(&pool, 1, player(1)).await.unwrap();
+    db::signup_for_slot(&pool, 1, player(2)).await.unwrap();
+    db::cancel_booking_checked(&pool, ADMIN_ID, 1, player(2), None)
         .await
         .unwrap();
     let rows = logged(&pool).await;
@@ -567,19 +588,22 @@ async fn admin_move_records_both_positions_after_the_swap() {
         .execute(&pool)
         .await
         .unwrap();
-    db::admin_add_member(&pool, ADMIN_ID, 1, 1, 0, db::RosterList::Waitlist)
+    db::admin_add_member(&pool, ADMIN_ID, 1, player(1), 0, db::RosterList::Waitlist)
         .await
         .unwrap();
-    db::admin_add_member(&pool, ADMIN_ID, 1, 2, 1, db::RosterList::Waitlist)
+    db::admin_add_member(&pool, ADMIN_ID, 1, player(2), 1, db::RosterList::Waitlist)
         .await
         .unwrap();
-    db::admin_move_waiter(&pool, ADMIN_ID, 1, 2, 2, db::MoveDirection::Up)
+    db::admin_move_waiter(&pool, ADMIN_ID, 1, player(2), 2, db::MoveDirection::Up)
         .await
         .unwrap();
     let rows = logged(&pool).await;
     assert_eq!(rows.len(), 3);
     let (_, kind, actor, _, subject, _, details) = &rows[2];
-    assert_eq!((kind.as_str(), *actor, *subject), ("admin.moved", ADMIN, 2));
+    assert_eq!(
+        (kind.as_str(), *actor, *subject),
+        ("admin.moved", ADMIN, player(2))
+    );
     assert_eq!((details.list, details.position), (BookingList::Waitlist, 1));
     assert_eq!(
         details.extra,
@@ -598,20 +622,20 @@ async fn admin_move_records_both_positions_after_the_swap() {
     assert_eq!(json["from_position"], 2);
     assert_eq!(json["to_position"], 1);
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
-    assert_eq!(slot.waitlist_ids(), vec![2, 1]);
+    assert_eq!(slot.waitlist_ids(), vec![player(2), player(1)]);
 }
 
 #[tokio::test]
 async fn admin_promotion_records_the_waitlist_snapshot() {
     let pool = fixture().await;
-    db::signup_for_slot(&pool, 1, 1).await.unwrap();
-    db::signup_for_slot(&pool, 1, 2).await.unwrap();
+    db::signup_for_slot(&pool, 1, player(1)).await.unwrap();
+    db::signup_for_slot(&pool, 1, player(2)).await.unwrap();
     sqlx::query("UPDATE slots SET max_players = 2")
         .execute(&pool)
         .await
         .unwrap();
     assert_eq!(
-        db::promote_waitlist_checked(&pool, ADMIN_ID, 1, 2, Some(2))
+        db::promote_waitlist_checked(&pool, ADMIN_ID, 1, player(2), Some(2))
             .await
             .unwrap(),
         db::PromoteOutcome::Promoted
@@ -623,7 +647,7 @@ async fn admin_promotion_records_the_waitlist_snapshot() {
         (kind.as_str(), *actor, actor_name.as_str()),
         ("admin.promoted", ADMIN, "Admin")
     );
-    assert_eq!((*subject, subject_name.as_str()), (2, "Ben"));
+    assert_eq!((*subject, subject_name.as_str()), (player(2), "Ben"));
     assert_eq!((details.list, details.position), (BookingList::Waitlist, 1));
     assert_eq!(details.booking_id, rows[1].6.booking_id);
     assert_eq!(details.caused_by_activity_id, None);
@@ -633,25 +657,25 @@ async fn admin_promotion_records_the_waitlist_snapshot() {
 #[tokio::test]
 async fn rejected_admin_actions_do_not_create_activity() {
     let pool = fixture().await;
-    db::signup_for_slot(&pool, 1, 1).await.unwrap();
+    db::signup_for_slot(&pool, 1, player(1)).await.unwrap();
     assert!(
-        db::admin_add_member(&pool, ADMIN_ID, 1, 1, 1, db::RosterList::Waitlist)
+        db::admin_add_member(&pool, ADMIN_ID, 1, player(1), 1, db::RosterList::Waitlist)
             .await
             .is_err()
     );
     assert!(
-        db::admin_add_member(&pool, ADMIN_ID, 1, 2, 1, db::RosterList::Players)
+        db::admin_add_member(&pool, ADMIN_ID, 1, player(2), 1, db::RosterList::Players)
             .await
             .is_err()
     );
     assert_eq!(
-        db::cancel_booking_checked(&pool, ADMIN_ID, 1, 2, None)
+        db::cancel_booking_checked(&pool, ADMIN_ID, 1, player(2), None)
             .await
             .unwrap(),
         CancelOutcome::NotSignedUp
     );
     assert_eq!(
-        db::promote_waitlist_checked(&pool, ADMIN_ID, 1, 1, None)
+        db::promote_waitlist_checked(&pool, ADMIN_ID, 1, player(1), None)
             .await
             .unwrap(),
         db::PromoteOutcome::PlayerListFull
@@ -659,7 +683,7 @@ async fn rejected_admin_actions_do_not_create_activity() {
     assert_eq!(count(&pool).await, 1);
 }
 
-async fn roster(pool: &SqlitePool) -> (Vec<i64>, Vec<i64>, i64) {
+async fn roster(pool: &SqlitePool) -> (Vec<Uuid>, Vec<Uuid>, i64) {
     let slot = db::find_slot(pool, 1).await.unwrap().unwrap();
     (slot.player_ids(), slot.waitlist_ids(), slot.revision)
 }
@@ -670,7 +694,7 @@ async fn activity_failure_rolls_back_admin_changes() {
     sqlx::raw_sql(
         "UPDATE slots SET max_players = 2, max_waitlist = 3;
          INSERT INTO bookings (slot_id, user_id, position, is_waitlist)
-         VALUES (1, 1, 1, 0), (1, 2, 1, 1), (1, 3, 2, 1);
+         VALUES (1, x'00000000000000000000000000000001', 1, 0), (1, x'00000000000000000000000000000002', 1, 1), (1, x'00000000000000000000000000000003', 2, 1);
          CREATE TRIGGER reject_admin_activity BEFORE INSERT ON activity_log
          WHEN NEW.kind LIKE 'admin.%'
          BEGIN SELECT RAISE(ABORT, 'test failure'); END;",
@@ -680,13 +704,17 @@ async fn activity_failure_rolls_back_admin_changes() {
     .unwrap();
     let before = roster(&pool).await;
     assert_trigger_failure(
-        db::admin_add_member(&pool, ADMIN_ID, 1, ADMIN, 0, db::RosterList::Players).await,
+        db::admin_add_member(&pool, ADMIN_ID, 1, ADMIN_ID.0, 0, db::RosterList::Players).await,
     );
     assert_trigger_failure(
-        db::admin_move_waiter(&pool, ADMIN_ID, 1, 3, 0, db::MoveDirection::Up).await,
+        db::admin_move_waiter(&pool, ADMIN_ID, 1, player(3), 0, db::MoveDirection::Up).await,
     );
-    assert_trigger_failure(db::promote_waitlist_checked(&pool, ADMIN_ID, 1, 3, Some(0)).await);
-    assert_trigger_failure(db::cancel_booking_checked(&pool, ADMIN_ID, 1, 1, Some(0)).await);
+    assert_trigger_failure(
+        db::promote_waitlist_checked(&pool, ADMIN_ID, 1, player(3), Some(0)).await,
+    );
+    assert_trigger_failure(
+        db::cancel_booking_checked(&pool, ADMIN_ID, 1, player(1), Some(0)).await,
+    );
     assert_eq!(roster(&pool).await, before);
     assert_eq!(count(&pool).await, 0);
 
@@ -700,7 +728,9 @@ async fn activity_failure_rolls_back_admin_changes() {
     .execute(&pool)
     .await
     .unwrap();
-    assert_trigger_failure(db::cancel_booking_checked(&pool, ADMIN_ID, 1, 1, Some(0)).await);
+    assert_trigger_failure(
+        db::cancel_booking_checked(&pool, ADMIN_ID, 1, player(1), Some(0)).await,
+    );
     assert_eq!(roster(&pool).await, before);
     assert_eq!(count(&pool).await, 0);
     let jobs: i64 = sqlx::query_scalar("SELECT count(*) FROM push_jobs")
@@ -713,14 +743,16 @@ async fn activity_failure_rolls_back_admin_changes() {
 #[tokio::test]
 async fn admin_replacement_starts_a_new_lifecycle() {
     let pool = fixture().await;
-    db::signup_for_slot(&pool, 1, 1).await.unwrap();
-    db::cancel_booking_checked(&pool, ADMIN_ID, 1, 1, Some(1))
+    db::signup_for_slot(&pool, 1, player(1)).await.unwrap();
+    db::cancel_booking_checked(&pool, ADMIN_ID, 1, player(1), Some(1))
         .await
         .unwrap();
-    db::admin_add_member(&pool, ADMIN_ID, 1, 1, 2, db::RosterList::Players)
+    db::admin_add_member(&pool, ADMIN_ID, 1, player(1), 2, db::RosterList::Players)
         .await
         .unwrap();
-    db::cancel_booking_for_slot(&pool, 1, 1).await.unwrap();
+    db::cancel_booking_for_slot(&pool, 1, player(1))
+        .await
+        .unwrap();
     let details = booking_details(&pool).await;
     assert_eq!(details.len(), 4);
     assert_eq!(details[0].booking_id, details[1].booking_id);
@@ -730,7 +762,7 @@ async fn admin_replacement_starts_a_new_lifecycle() {
 
 const PROGRESS: &str = "SELECT user_id, qualifying_games FROM theme_progress ORDER BY user_id";
 
-async fn progress(pool: &SqlitePool) -> Vec<(i64, i64)> {
+async fn progress(pool: &SqlitePool) -> Vec<(Uuid, i64)> {
     sqlx::query_as(PROGRESS).fetch_all(pool).await.unwrap()
 }
 
@@ -740,8 +772,8 @@ async fn theme_fixture(starts_at: &str) -> SqlitePool {
     sqlx::raw_sql(&format!(
         "UPDATE slots SET datetime = '{starts_at}', max_players = 3, max_waitlist = 3;
          INSERT INTO bookings (slot_id, user_id, position, is_waitlist, created_at) VALUES
-           (1, 1, 1, 0, '2000-01-01T00:00:00Z'), (1, 4, 2, 0, '2000-01-01T00:00:00Z'),
-           (1, 2, 1, 1, '2000-01-01T00:00:00Z'), (1, 3, 2, 1, '2000-01-01T00:00:00Z');"
+           (1, x'00000000000000000000000000000001', 1, 0, '2000-01-01T00:00:00Z'), (1, x'00000000000000000000000000000004', 2, 0, '2000-01-01T00:00:00Z'),
+           (1, x'00000000000000000000000000000002', 1, 1, '2000-01-01T00:00:00Z'), (1, x'00000000000000000000000000000003', 2, 1, '2000-01-01T00:00:00Z');"
     ))
     .execute(&pool)
     .await
@@ -751,16 +783,23 @@ async fn theme_fixture(starts_at: &str) -> SqlitePool {
 
 /// Removes player 1, which promotes waiter 2. Then promotes waiter 3 and adds member 1 again.
 async fn admin_edits(pool: &SqlitePool) {
-    db::cancel_booking_checked(pool, ADMIN_ID, 1, 1, None)
+    db::cancel_booking_checked(pool, ADMIN_ID, 1, player(1), None)
         .await
         .unwrap();
-    db::promote_waitlist_checked(pool, ADMIN_ID, 1, 3, None)
+    db::promote_waitlist_checked(pool, ADMIN_ID, 1, player(3), None)
         .await
         .unwrap();
     let revision = db::find_slot(pool, 1).await.unwrap().unwrap().revision;
-    db::admin_add_member(pool, ADMIN_ID, 1, 1, revision, db::RosterList::Waitlist)
-        .await
-        .unwrap();
+    db::admin_add_member(
+        pool,
+        ADMIN_ID,
+        1,
+        player(1),
+        revision,
+        db::RosterList::Waitlist,
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -771,7 +810,7 @@ async fn admin_changes_after_tip_off_keep_progress_of_the_started_roster() {
         .await
         .unwrap();
     let expected = progress(&untouched).await;
-    assert_eq!(expected, [(1, 1), (ADMIN, 1)]);
+    assert_eq!(expected, [(player(1), 1), (ADMIN, 1)]);
 
     let pool = theme_fixture(start).await;
     admin_edits(&pool).await;
@@ -779,7 +818,7 @@ async fn admin_changes_after_tip_off_keep_progress_of_the_started_roster() {
         .await
         .unwrap();
     assert_eq!(progress(&pool).await, expected);
-    assert_eq!(roster(&pool).await.0, vec![ADMIN, 2, 3]);
+    assert_eq!(roster(&pool).await.0, vec![ADMIN, player(2), player(3)]);
     let kinds: Vec<String> =
         sqlx::query_scalar("SELECT kind FROM activity_log WHERE kind LIKE 'admin.%' ORDER BY id")
             .fetch_all(&pool)
@@ -805,7 +844,10 @@ async fn admin_changes_before_tip_off_count_like_the_final_roster() {
         .unwrap();
     // Admin promotions are not late member promotions, and the removal is not a
     // member cancellation. The final roster gets credit, as before this log existed.
-    assert_eq!(progress(&pool).await, [(2, 1), (3, 1), (ADMIN, 1)]);
+    assert_eq!(
+        progress(&pool).await,
+        [(player(2), 1), (player(3), 1), (ADMIN, 1)]
+    );
 }
 
 fn game_edit(revision: i64, datetime: &str, map_url: Option<&str>) -> db::GameEdit {
@@ -820,7 +862,9 @@ fn game_edit(revision: i64, datetime: &str, map_url: Option<&str>) -> db::GameEd
     }
 }
 
-async fn game_edits(pool: &SqlitePool) -> Vec<(i64, i64, String, String, String, GameEditDetails)> {
+async fn game_edits(
+    pool: &SqlitePool,
+) -> Vec<(Uuid, Uuid, String, String, String, GameEditDetails)> {
     sqlx::query(
         "SELECT actor_user_id, subject_user_id, subject_name, slot_starts_at, venue, details
          FROM activity_log WHERE kind = 'admin.game_edited' ORDER BY id",
@@ -845,7 +889,7 @@ async fn game_edits(pool: &SqlitePool) -> Vec<(i64, i64, String, String, String,
 #[tokio::test]
 async fn time_change_that_keeps_bookings_records_one_game_edit() {
     let pool = fixture().await;
-    db::signup_for_slot(&pool, 1, 1).await.unwrap();
+    db::signup_for_slot(&pool, 1, player(1)).await.unwrap();
     db::edit_game(
         &pool,
         ADMIN_ID,
@@ -888,14 +932,14 @@ async fn time_change_that_keeps_bookings_records_one_game_edit() {
             .unwrap();
     assert!(json.contains(r#""bookings":"keep""#), "{json}");
     assert_eq!(count(&pool).await, 2);
-    assert_eq!(roster(&pool).await.0, vec![1]);
+    assert_eq!(roster(&pool).await.0, vec![player(1)]);
 }
 
 #[tokio::test]
 async fn time_change_that_clears_bookings_records_each_removed_member() {
     let pool = fixture().await;
-    db::signup_for_slot(&pool, 1, 1).await.unwrap();
-    db::signup_for_slot(&pool, 1, 2).await.unwrap();
+    db::signup_for_slot(&pool, 1, player(1)).await.unwrap();
+    db::signup_for_slot(&pool, 1, player(2)).await.unwrap();
     db::edit_game(
         &pool,
         ADMIN_ID,
@@ -921,10 +965,10 @@ async fn time_change_that_clears_bookings_records_each_removed_member() {
         ]
     );
     let rows = logged(&pool).await;
-    for (row, (member, list)) in rows[2..4]
-        .iter()
-        .zip([(1, BookingList::Players), (2, BookingList::Waitlist)])
-    {
+    for (row, (member, list)) in rows[2..4].iter().zip([
+        (player(1), BookingList::Players),
+        (player(2), BookingList::Waitlist),
+    ]) {
         assert_eq!((row.2, row.4), (ADMIN, member));
         assert_eq!(row.6.list, list);
         assert_eq!(row.6.extra.reason, Some(RemovalReason::GameEditClear));
@@ -946,14 +990,14 @@ async fn time_change_that_clears_bookings_records_each_removed_member() {
     let edits = game_edits(&pool).await;
     assert_eq!(edits.len(), 1);
     assert_eq!(edits[0].5.bookings, Some(BookingsChoice::Clear));
-    assert_eq!(roster(&pool).await.0, Vec::<i64>::new());
+    assert_eq!(roster(&pool).await.0, Vec::<Uuid>::new());
     assert_eq!(member_kinds(&pool).await, 2);
 }
 
 #[tokio::test]
 async fn map_link_only_change_records_one_game_edit_without_a_booking_choice() {
     let pool = fixture().await;
-    db::signup_for_slot(&pool, 1, 1).await.unwrap();
+    db::signup_for_slot(&pool, 1, player(1)).await.unwrap();
     let link = "https://maps.example/court";
     db::edit_game(
         &pool,
@@ -993,7 +1037,7 @@ async fn map_link_only_change_records_one_game_edit_without_a_booking_choice() {
 #[tokio::test]
 async fn length_only_change_keeps_bookings_and_records_both_lengths() {
     let pool = fixture().await;
-    db::signup_for_slot(&pool, 1, 1).await.unwrap();
+    db::signup_for_slot(&pool, 1, player(1)).await.unwrap();
     db::edit_game(
         &pool,
         ADMIN_ID,
@@ -1007,7 +1051,7 @@ async fn length_only_change_keeps_bookings_and_records_both_lengths() {
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
     assert_eq!(slot.duration_minutes, 105);
     assert!(!slot.is_override);
-    assert_eq!(slot.player_ids(), vec![1]);
+    assert_eq!(slot.player_ids(), vec![player(1)]);
     let edits = game_edits(&pool).await;
     assert_eq!(edits.len(), 1);
     let details = &edits[0].5;
@@ -1021,7 +1065,7 @@ async fn length_only_change_keeps_bookings_and_records_both_lengths() {
 #[tokio::test]
 async fn activity_failure_rolls_back_a_game_edit() {
     let pool = fixture().await;
-    db::signup_for_slot(&pool, 1, 1).await.unwrap();
+    db::signup_for_slot(&pool, 1, player(1)).await.unwrap();
     sqlx::raw_sql(
         "CREATE TRIGGER reject_game_edit BEFORE INSERT ON activity_log
          WHEN NEW.kind = 'admin.game_edited'
@@ -1037,7 +1081,7 @@ async fn activity_failure_rolls_back_a_game_edit() {
     assert_trigger_failure(db::edit_game(&pool, ADMIN_ID, &edit).await);
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
     assert_eq!(slot.datetime, "2099-07-01T22:30:00Z");
-    assert_eq!(slot.player_ids(), vec![1]);
+    assert_eq!(slot.player_ids(), vec![player(1)]);
     assert_eq!(count(&pool).await, 1);
 }
 
@@ -1049,15 +1093,17 @@ async fn documented_removal_query_lists_member_and_admin_removals_with_the_actor
         .execute(&pool)
         .await
         .unwrap();
-    db::signup_for_slot(&pool, 1, 1).await.unwrap();
-    db::cancel_booking_for_slot(&pool, 1, 1).await.unwrap();
-    db::signup_for_slot(&pool, 1, 1).await.unwrap();
-    db::signup_for_slot(&pool, 1, 2).await.unwrap();
-    db::cancel_booking_checked(&pool, ADMIN_ID, 1, 1, None)
+    db::signup_for_slot(&pool, 1, player(1)).await.unwrap();
+    db::cancel_booking_for_slot(&pool, 1, player(1))
+        .await
+        .unwrap();
+    db::signup_for_slot(&pool, 1, player(1)).await.unwrap();
+    db::signup_for_slot(&pool, 1, player(2)).await.unwrap();
+    db::cancel_booking_checked(&pool, ADMIN_ID, 1, player(1), None)
         .await
         .unwrap();
     let rows: Vec<(String, String, String, Option<String>)> = sqlx::query(query)
-        .bind(1)
+        .bind(player(1))
         .fetch_all(&pool)
         .await
         .unwrap()
