@@ -4,7 +4,6 @@
 CREATE TABLE users (
     id BLOB PRIMARY KEY NOT NULL CHECK (typeof(id) = 'blob' AND length(id) = 16),
     name TEXT NOT NULL UNIQUE,
-    is_admin INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -78,10 +77,6 @@ CREATE TABLE admin_sessions (
 CREATE TABLE admin_login_failures (
     user_id BLOB NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     attempted_at INTEGER NOT NULL
-);
-
-CREATE TABLE preview_seed (
-    id INTEGER PRIMARY KEY CHECK (id = 1)
 );
 
 -- Keep history when a member or game is deleted. Snapshots remain unchanged.

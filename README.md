@@ -94,7 +94,7 @@ Press `q` in Bacon to stop it.
 - Booking actions are tied to the member shown on the page. If another tab changes the selected user, stale actions return an error without changing bookings. Refresh before trying again.
 - Booking works without JavaScript. Sign Up, Cancel, and the admin roster buttons are normal forms; after the change, the browser returns to the game card. Without JavaScript, Cancel first opens a page that asks for confirmation, with a **Keep booking** link. Name suggestions, the refresh button, waitlist alerts, themes, and the admin game and schedule editors need JavaScript; the page says so.
 - Booking and refresh controls stay disabled during shared requests, including page updates. Disabled buttons turn gray. A CSS refresh icon rotates only while the overview updates, without changing the button size. Reduced-motion mode keeps the icon still. Screen readers receive status updates. Errors remain visible.
-- Set `COOKIE_SECURE=true` in an HTTPS deployment so the browser sends the identity cookie only over HTTPS. Leave it unset for local HTTP previews.
+- Set `COOKIE_SECURE=true` in an HTTPS deployment so the browser sends the identity cookie only over HTTPS. Leave it unset or set it to `false` for local HTTP previews. Any other value stops startup with an error.
 
 ### Promotion alerts and installation
 
@@ -147,8 +147,8 @@ to another device, but does not prevent impersonation.
 ### Admin mode
 
 - Every member can open **Admin UI** from the page footer and enter the shared admin password. A successful login adds `| Admin` to the selected name and opens admin mode. Admin mode shows an **Admin mode** bar above the games. Its **Leave Admin** button returns to member view and ends the admin session without changing bookings. The session also ends on logout or name change and expires after 12 hours.
-- The existing database admin flag does not grant access. Member name selection is still not authenticated. Admin actions require the separate admin session. Five failed password attempts temporarily block admin login for that member for 15 minutes. This limit does not prevent guessing across member names; use a strong password and external rate limiting.
-- Admins can add or remove members and reorder the waitlist. Removing a player promotes the first waiting member. Adding a player ahead of the waitlist is an explicit override. These roster controls also work for games that already started. The activity log records each admin roster change and game edit with the admin as actor.
+- Member name selection is still not authenticated. Admin actions require the separate admin session. Five failed password attempts temporarily block admin login for that member for 15 minutes. This limit does not prevent guessing across member names; use a strong password and external rate limiting.
+- Admins can add or remove members and reorder the waitlist. An admin can add a member to the waitlist only when the player list is full. Otherwise the next sign-up would get a place ahead of the waiting member. Removing a player promotes the first waiting member. Adding a player ahead of the waitlist is an explicit override. These roster controls also work for games that already started. The activity log records each admin roster change and game edit with the admin as actor.
 - **Edit this game** changes one occurrence. When bookings exist and the time or location changes, the admin must choose whether to keep or clear them. Clearing removes players and waitlist members without notifications. A change of only the length or the map link keeps the bookings without a choice.
 - Each game has a length in minutes (15 to 600). A recurring schedule sets the length for its new games. The default length is 120 minutes. The seeded Tuesday schedule uses 105 minutes (20:00–21:45). Game cards show the time range, for example "20:00–21:45".
 - **Edit recurring schedule** changes defaults for newly generated games only. Existing games and bookings stay unchanged. Pausing a schedule does not remove published games. Previously opened games remain available when the release time changes. The schedule page also has **Generate open games**. It creates released games at once, instead of at the next one-minute renewal, and reports skipped games (invalid local time or a duplicate time and venue). It is a normal form post with the displayed member ID in the `as` query parameter, so the same-origin rule in [Identity checks for booking actions](#identity-checks-for-booking-actions) applies. After the post, the app redirects (HTTP 303) to the schedule page, which shows the report. A reload does not create games again. The redirect URL holds only typed values: the number of created games, and for each skipped game the reason, the date and the schedule ID. The page reads venue names from the schedules and lists at most 20 skipped games, so a crafted link cannot put free text on the page.
@@ -310,11 +310,20 @@ cancellation share a limit of 10 per minute and 20 per hour. A rejected request 
 memory and reset on restart; each app instance has its own limits.
 
 The app uses the rightmost address in `X-Forwarded-For`, falling back to the
-direct peer address if it is missing or invalid. This assumes the last proxy
-adds or replaces that address with the actual client IP. Confirm this behavior
-with Hostim, and prevent direct access to the app. Otherwise clients can forge
+direct peer address if it is missing or invalid. Hostim's proxy adds the client
+address as the rightmost `X-Forwarded-For` entry; this was confirmed for the
+production apps. Do not expose the app directly. Otherwise clients can forge
 the header and bypass the limits. Additional proxies may cause users to share a
 limit. These limits do not stop distributed attacks.
+
+**Accepted risks:**
+
+- Players behind one shared IP address, such as gym Wi-Fi or carrier NAT, share
+  the limits. For example, they share 10 player selections per hour. We accept
+  this because the group is small.
+- Anyone can lock a member out of admin login for 15 minutes with 5 wrong
+  passwords, because the lockout applies per member. We accept this. The
+  per-IP limit and a long `ADMIN_PASSWORD` keep admin access protected.
 
 ## SQLite in production (Hostim)
 
@@ -339,6 +348,12 @@ For production, mount a Hostim volume at `/data` and store SQLite there:
 - `DATABASE_URL=sqlite:///data/hoopline.db`
 - Set `ADMIN_PASSWORD` to a strong secret and `COOKIE_SECURE=true` for HTTPS. Keep the password out of version control and container images.
 - Keep local `.db` files out of git (`*.db` is ignored)
+
+`GET /healthz` runs `SELECT 1` on the database. It returns `ok` when the
+database answers and HTTP 503 when it does not. Server errors and database
+errors write one `request failed` line to standard error, with the method, the
+path without the query string, the status, and the error causes. The line does
+not contain cookies, tokens, or form values.
 
 This repository's Docker image now defaults `DATABASE_URL` to `/data/hoopline.db`, so with a mounted volume data persists across deploys/restarts.
 

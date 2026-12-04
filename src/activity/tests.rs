@@ -584,10 +584,15 @@ async fn admin_waitlist_removal_does_not_promote() {
 #[tokio::test]
 async fn admin_move_records_both_positions_after_the_swap() {
     let pool = fixture().await;
-    sqlx::query("UPDATE slots SET max_waitlist = 2")
-        .execute(&pool)
-        .await
-        .unwrap();
+    // Fill the only player place without an activity row or a new revision.
+    sqlx::raw_sql(
+        "UPDATE slots SET max_waitlist = 2;
+         INSERT INTO bookings (slot_id, user_id, position, is_waitlist)
+         VALUES (1, x'00000000000000000000000000000003', 1, 0);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     db::admin_add_member(&pool, ADMIN_ID, 1, player(1), 0, db::RosterList::Waitlist)
         .await
         .unwrap();

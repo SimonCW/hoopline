@@ -234,8 +234,16 @@ pub(crate) fn version() -> &'static str {
 }
 
 /// Sets `no-store` unless a successful response already has a cache rule.
-pub(crate) async fn set_cache_control(request: Request, next: Next) -> Response {
+///
+/// Also forbids other sites to show any response in a frame.
+pub(crate) async fn set_headers(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("frame-ancestors 'none'"),
+    );
     if !response.status().is_success() || !response.headers().contains_key(header::CACHE_CONTROL) {
         response
             .headers_mut()

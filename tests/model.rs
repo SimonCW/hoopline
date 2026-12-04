@@ -110,7 +110,7 @@ impl Model {
                 let outcome = if self.contains(user) {
                     SignupOutcome::AlreadySignedUp
                 } else if self.players.len() < self.max_players {
-                    // Explicit admin waitlist placement does not reserve player places.
+                    // The waitlist is empty while player places are free.
                     self.players.push(user);
                     self.revision += 1;
                     SignupOutcome::AddedPlayer
@@ -151,6 +151,11 @@ impl Model {
         match action {
             Action::Add { user, waitlist } => {
                 if self.contains(user) {
+                    return false;
+                }
+                // An admin can add a waiter only when the player list is full.
+                // Otherwise the next sign-up would take a place ahead of the waiter.
+                if waitlist && self.players.len() < self.max_players {
                     return false;
                 }
                 // An admin selects the list. Do not automatically fill player places.
@@ -338,10 +343,6 @@ async fn scenario(max_players: usize, max_waitlist: usize, steps: &[Step]) {
             .await
             .unwrap();
     }
-    sqlx::query("UPDATE users SET is_admin = 1 WHERE id = x'00000000000000000000000000000001'")
-        .execute(&pool)
-        .await
-        .unwrap();
     sqlx::query("INSERT INTO admin_sessions (token, user_id, expires_at) VALUES ('model-session', x'00000000000000000000000000000001', unixepoch() + 3600)")
         .execute(&pool)
         .await
@@ -395,6 +396,13 @@ async fn explicit_admin_choices_and_reordered_cancellation() {
     use Action::{Add, Cancel, Move, Promote, Remove, Signup};
 
     let actions = [
+        // Rejected: the player list has free places.
+        Add {
+            user: 1,
+            waitlist: true,
+        },
+        Signup(3),
+        Signup(4), // The player list is full.
         Add {
             user: 1,
             waitlist: true,
@@ -404,15 +412,22 @@ async fn explicit_admin_choices_and_reordered_cancellation() {
             waitlist: true,
         },
         Move { user: 2, up: true },
-        Promote(1), // Select the second waiter while a player place is free.
-        Signup(3),  // Fill a free place without changing the explicit waitlist.
-        Signup(4),
+        Promote(1), // Rejected: the player list is full.
         Signup(5),
         Move { user: 5, up: true },
-        Cancel(3), // Promote the reordered first waiter.
+        Cancel(3), // Promote the reordered first waiter, member 2.
         Remove(1),
-        Cancel(4),
-        Remove(2),
+        Remove(4), // Promote member 5.
+        Cancel(2),
+        // Rejected again: a place is free after the waitlist became empty.
+        Add {
+            user: 1,
+            waitlist: true,
+        },
+        Add {
+            user: 1,
+            waitlist: false,
+        },
         Signup(5), // Duplicate signup.
         Cancel(5),
         Cancel(5), // Repeated cancellation.

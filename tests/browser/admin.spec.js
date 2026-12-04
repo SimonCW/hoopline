@@ -33,16 +33,35 @@ async function addThroughSearch(card, name, list) {
   await card.getByRole('option', { name }).click();
   await expect(search).toHaveValue(name);
   await card.locator('select[name="list"]').selectOption(list);
+  const form = await card.locator('.admin-add-form').elementHandle();
   await card.getByRole('button', { name: 'Add member' }).click();
+  // Wait for the new card. The old card can show feedback from an earlier add.
+  await expect.poll(() => form.evaluate(node => node.isConnected)).toBe(false);
   await expect(card.locator('[data-feedback]')).toHaveText('Member added.');
 }
 
-test('admin mode adds and reorders waitlisted members', async ({ page, context, baseURL }) => {
-  const names = await createMembers(page, 2);
+test('admin mode adds and reorders waitlisted members', async ({ page, context, baseURL, app }) => {
+  // The first game has one place. Waiters can join only when it is taken.
+  await app.seed('UPDATE slots SET max_players = 1 WHERE id = 1');
+  const [player, ...names] = await createMembers(page, 3);
   await context.addCookies([{ name: 'user_id', value: '00000000-0000-0000-0000-000000000001', url: baseURL }]);
   await enterAdmin(page);
   await expect(page.getByText('Admin mode', { exact: true }).last()).toBeVisible();
   const card = page.getByTestId('slot-card').first();
+
+  // The waitlist is rejected while a player place is free.
+  await card.locator('.admin-add > summary').click();
+  const search = card.getByRole('combobox', { name: 'Member' });
+  await search.fill(names[0].slice(11, 19));
+  await card.getByRole('option', { name: names[0] }).click();
+  await card.locator('select[name="list"]').selectOption('waitlist');
+  await card.getByRole('button', { name: 'Add member' }).click();
+  await expect(card.getByRole('alert')).toHaveText('The player list has free places. Add the member to the player list.');
+
+  await addThroughSearch(card, player, 'players');
+  // With a full player list, the form selects the waitlist.
+  await card.locator('.admin-add > summary').click();
+  await expect(card.locator('select[name="list"]')).toHaveValue('waitlist');
   await addThroughSearch(card, names[0], 'waitlist');
   await addThroughSearch(card, names[1], 'waitlist');
   await card.locator('.roster > summary').click();

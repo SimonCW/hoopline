@@ -19,17 +19,17 @@ async fn response_body_string(response: axum::response::Response) -> String {
 /// Ten members and three games on fixed future dates, so that booking tests do
 /// not depend on the current weekday. The games have no schedule.
 const FIXTURE: &str = "
-INSERT INTO users (id, name, is_admin) VALUES
-    (x'00000000000000000000000000000001', 'Alex', 1),
-    (x'00000000000000000000000000000002', 'Ben', 0),
-    (x'00000000000000000000000000000003', 'Chris', 0),
-    (x'00000000000000000000000000000004', 'Dani', 0),
-    (x'00000000000000000000000000000005', 'Eli', 0),
-    (x'00000000000000000000000000000006', 'Farid', 0),
-    (x'00000000000000000000000000000007', 'Gio', 0),
-    (x'00000000000000000000000000000008', 'Hana', 0),
-    (x'00000000000000000000000000000009', 'Ira', 0),
-    (x'0000000000000000000000000000000a', 'Jamali', 0);
+INSERT INTO users (id, name) VALUES
+    (x'00000000000000000000000000000001', 'Alex'),
+    (x'00000000000000000000000000000002', 'Ben'),
+    (x'00000000000000000000000000000003', 'Chris'),
+    (x'00000000000000000000000000000004', 'Dani'),
+    (x'00000000000000000000000000000005', 'Eli'),
+    (x'00000000000000000000000000000006', 'Farid'),
+    (x'00000000000000000000000000000007', 'Gio'),
+    (x'00000000000000000000000000000008', 'Hana'),
+    (x'00000000000000000000000000000009', 'Ira'),
+    (x'0000000000000000000000000000000a', 'Jamali');
 
 INSERT INTO slots (id, datetime, venue, max_players, max_waitlist) VALUES
     (1, '2099-01-05T19:00:00Z', 'Luisenschule', 15, 5),
@@ -927,6 +927,11 @@ async fn selecting_another_member_revokes_admin_session() {
 #[tokio::test]
 async fn admin_can_append_members_and_reorder_waitlist_with_revision_checks() {
     let pool = test_pool().await;
+    // Game 1 has 6 players. The admin can add waiters only to a full player list.
+    sqlx::query("UPDATE slots SET max_players = 6 WHERE id = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
     let app = app_with_pool(pool.clone());
     let post = |uri: &str, body: &str, cookie: &str| {
         Request::builder()
@@ -1052,11 +1057,25 @@ async fn stale_admin_remove_and_promote_leave_bookings_unchanged() {
 #[tokio::test]
 async fn admin_roster_actions_work_after_a_game_starts() {
     let pool = test_pool().await;
-    sqlx::query("UPDATE slots SET datetime = '2000-01-01T20:00:00Z' WHERE id = 1")
+    // Game 1 has 6 players. The admin can add waiters only to a full player list.
+    sqlx::query("UPDATE slots SET datetime = '2000-01-01T20:00:00Z', max_players = 6 WHERE id = 1")
         .execute(&pool)
         .await
         .unwrap();
     let app = app_with_pool(pool.clone());
+    let post = |uri: &'static str, body: &'static str| {
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(
+                header::COOKIE,
+                "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+            )
+            .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .unwrap()
+    };
     for (uri, body) in [
         (
             "/admin/slots/1/add",
@@ -1070,8 +1089,18 @@ async fn admin_roster_actions_work_after_a_game_starts() {
             "/admin/slots/1/move/00000000-0000-0000-0000-000000000008",
             "revision=2&direction=up",
         ),
+    ] {
+        let response = app.clone().oneshot(post(uri, body)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+    }
+    // One more place lets the admin promote a waiter who is not first.
+    sqlx::query("UPDATE slots SET max_players = 7 WHERE id = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (uri, body) in [
         (
-            "/admin/slots/1/promote/00000000-0000-0000-0000-000000000008",
+            "/admin/slots/1/promote/00000000-0000-0000-0000-000000000007",
             "revision=3",
         ),
         (
@@ -1079,30 +1108,70 @@ async fn admin_roster_actions_work_after_a_game_starts() {
             "revision=4",
         ),
     ] {
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(uri)
-                    .header(
-                        header::COOKIE,
-                        "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
-                    )
-                    .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
-                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                    .body(Body::from(body))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let response = app.clone().oneshot(post(uri, body)).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK, "{uri}");
     }
     let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
     assert!(!slot.player_ids().contains(&player(2)));
     assert!(slot.player_ids().contains(&player(8)));
     assert!(slot.player_ids().contains(&player(7)));
+    assert_eq!(slot.waitlist_ids(), Vec::<Uuid>::new());
     assert_eq!(slot.revision, 5);
+}
+
+#[tokio::test]
+async fn admin_cannot_add_a_waiter_while_player_places_are_free() {
+    let pool = test_pool().await;
+    let app = app_with_pool(pool.clone());
+    let admin = "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session";
+    let body = "user_id=00000000-0000-0000-0000-000000000007&revision=0&list=waitlist";
+    let htmx = |language: &str| {
+        Request::builder()
+            .method("POST")
+            .uri("/admin/slots/1/add")
+            .header(header::COOKIE, admin)
+            .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
+            .header(header::ACCEPT_LANGUAGE, language)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let before = booking_state(&pool).await;
+    for (language, message) in [
+        (
+            "en",
+            "The player list has free places. Add the member to the player list.",
+        ),
+        (
+            "de",
+            "Auf der Spielerliste sind noch Plätze frei. Füge das Mitglied der Spielerliste hinzu.",
+        ),
+    ] {
+        let response = app.clone().oneshot(htmx(language)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{language}");
+        assert!(
+            response_body_string(response).await.contains(message),
+            "{language}"
+        );
+    }
+    // A form without JavaScript gets the same error.
+    let response = app
+        .oneshot(plain_post(
+            "/admin/slots/1/add?as=00000000-0000-0000-0000-000000000001",
+            admin,
+            Some("same-origin"),
+            body,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(booking_state(&pool).await, before);
+    assert_eq!(db::find_slot(&pool, 1).await.unwrap().unwrap().revision, 0);
+    let activity: i64 = sqlx::query_scalar("SELECT count(*) FROM activity_log")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(activity, 0);
 }
 
 #[tokio::test]
@@ -1353,6 +1422,90 @@ async fn schedule_length_carries_to_generated_games_and_shows_the_end_time() {
     // Existing games keep the default length of two hours.
     let fixture = &body[body.find("id=\"slot-1\"").unwrap()..];
     assert!(fixture.contains("Mon, 5 Jan 2099 · 20:00–22:00"));
+}
+
+#[tokio::test]
+async fn schedule_times_are_zero_padded_and_duplicates_are_explained() {
+    let pool = test_pool().await;
+    let app = app_with_pool(pool.clone());
+    let post = |uri: &str, body: String| {
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(
+                header::COOKIE,
+                "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+            )
+            .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let fields = |time: &str| {
+        format!(
+            "weekday=5&time_local={time}&venue=Early+court&max_players=12&max_waitlist=4&is_active=on"
+        )
+    };
+    let response = app
+        .clone()
+        .oneshot(post("/admin/schedule", fields("9%3A05")))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let time: String =
+        sqlx::query_scalar("SELECT time_local FROM slot_schedules WHERE venue = 'Early court'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(time, "09:05");
+
+    for time in ["24%3A00", "9%3A5x", "09%3A05%3A00"] {
+        let response = app
+            .clone()
+            .oneshot(post("/admin/schedule", fields(time)))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{time}");
+        assert!(
+            response_body_string(response)
+                .await
+                .contains("Check the weekday, time"),
+            "{time}"
+        );
+    }
+
+    let duplicate = "A recurring game with this day, time and location already exists.";
+    let response = app
+        .clone()
+        .oneshot(post("/admin/schedule", fields("09%3A05")))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(response_body_string(response).await.contains(duplicate));
+
+    let revision: i64 = sqlx::query_scalar("SELECT revision FROM slot_schedules WHERE id = 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut request = post(
+        "/admin/schedule/1",
+        format!("{}&revision={revision}", fields("9%3A05")),
+    );
+    request
+        .headers_mut()
+        .insert(header::ACCEPT_LANGUAGE, "de".parse().unwrap());
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(response_body_string(response).await.contains(
+        "Ein regelmäßiges Spiel mit diesem Tag, dieser Uhrzeit und diesem Ort gibt es schon."
+    ));
+    let schedules: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM slot_schedules WHERE time_local = '09:05' AND venue = 'Early court'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(schedules, 1);
 }
 
 #[tokio::test]
@@ -1675,6 +1828,61 @@ async fn get_healthz_returns_ok() {
     let body = response.into_body();
     let bytes = body.collect().await.unwrap().to_bytes();
     assert_eq!(bytes.as_ref(), b"ok");
+}
+
+#[tokio::test]
+async fn healthz_fails_when_the_database_does_not_answer() {
+    let pool = test_pool().await;
+    let app = app_with_pool(pool.clone());
+    pool.close().await;
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/healthz")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response_body_string(response).await, "database unavailable");
+
+    // Pages fail with the generic message. The cause goes to standard error.
+    let response = app_with_pool(pool)
+        .oneshot(
+            Request::builder()
+                .uri("/slots?secret=1")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000002",
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn all_responses_forbid_framing() {
+    let app = app_with_pool(test_pool().await);
+    for uri in ["/", "/healthz", "/assets/app.css", "/missing"] {
+        let response = app
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.headers()[header::X_FRAME_OPTIONS], "DENY", "{uri}");
+        assert_eq!(
+            response.headers()[header::CONTENT_SECURITY_POLICY],
+            "frame-ancestors 'none'",
+            "{uri}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -2562,6 +2770,52 @@ async fn new_name_validation_and_empty_state_are_clear() {
 }
 
 #[tokio::test]
+async fn new_names_with_invisible_characters_are_rejected() {
+    let pool = test_pool().await;
+    let app = app_with_pool(pool.clone());
+    // Each request uses its own client address, so the rate limit does not apply.
+    let client = std::sync::atomic::AtomicU8::new(1);
+    let select = |name: &str| {
+        let address = client.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Request::builder()
+            .method("POST")
+            .uri("/users/select")
+            .header("sec-fetch-site", "same-origin")
+            .header("x-forwarded-for", format!("192.0.2.{address}"))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(format!("new_user_name={name}")))
+            .unwrap()
+    };
+    // Tab, soft hyphen, zero-width space, right-to-left override, word joiner,
+    // left-to-right isolate, and byte order mark.
+    for name in [
+        "Ann%09Lee",
+        "Ann%C2%ADLee",
+        "Ann%E2%80%8B",
+        "%E2%80%AEAnn",
+        "Ann%E2%81%A0Lee",
+        "%E2%81%A6Ann",
+        "Ann%EF%BB%BF",
+    ] {
+        let response = app.clone().oneshot(select(name)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{name}");
+        assert!(
+            response_body_string(response)
+                .await
+                .contains("Do not use invisible characters."),
+            "{name}"
+        );
+    }
+    let members: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(members, 10);
+    let response = app.oneshot(select("Zo%C3%AB+M%C3%BCller")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
 async fn file_database_serializes_simultaneous_signups_without_overbooking() {
     let directory = tempfile::tempdir().unwrap();
     let database_url = format!(
@@ -2745,7 +2999,7 @@ async fn logout_clears_identity_without_removing_bookings() {
 async fn explicit_selection_uses_id_when_legacy_names_differ_only_in_case() {
     let pool = test_pool().await;
     let id: Uuid =
-        sqlx::query_scalar("INSERT INTO users (id,name, is_admin) VALUES (x'0000000000000000000000000000000b', 'ben', 0) RETURNING id")
+        sqlx::query_scalar("INSERT INTO users (id, name) VALUES (x'0000000000000000000000000000000b', 'ben') RETURNING id")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -2779,7 +3033,7 @@ async fn explicit_selection_uses_id_when_legacy_names_differ_only_in_case() {
 #[tokio::test]
 async fn typed_name_without_an_explicit_selection_cannot_choose_an_account() {
     let pool = test_pool().await;
-    sqlx::query("INSERT INTO users (id,name, is_admin) VALUES (x'0000000000000000000000000000000b', 'ben', 0)")
+    sqlx::query("INSERT INTO users (id, name) VALUES (x'0000000000000000000000000000000b', 'ben')")
         .execute(&pool)
         .await
         .unwrap();
@@ -3058,6 +3312,11 @@ async fn plain_signup_redirects_to_the_card_and_htmx_still_gets_the_card() {
 #[tokio::test]
 async fn plain_admin_roster_posts_redirect_to_the_card() {
     let pool = test_pool().await;
+    // Game 1 has 6 players. The admin can add waiters only to a full player list.
+    sqlx::query("UPDATE slots SET max_players = 6 WHERE id = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
     let app = app_with_pool(pool.clone());
     let admin = "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session";
     let response = app
@@ -3285,7 +3544,7 @@ async fn cancel_without_javascript_asks_first_then_cancels() {
 async fn sign_in_without_javascript_needs_an_exact_name() {
     let pool = test_pool().await;
     let legacy: Uuid =
-        sqlx::query_scalar("INSERT INTO users (id,name, is_admin) VALUES (x'0000000000000000000000000000000b', 'chris', 0) RETURNING id")
+        sqlx::query_scalar("INSERT INTO users (id, name) VALUES (x'0000000000000000000000000000000b', 'chris') RETURNING id")
             .fetch_one(&pool)
             .await
             .unwrap();

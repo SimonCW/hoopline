@@ -47,19 +47,21 @@ problems! {
     TargetNotWaiting: "target user is not on this waitlist", "Dieses Mitglied steht nicht auf der Warteliste.";
     PlayersFull: "player list is full; remove a player first", "Die Spielerliste ist voll. Entferne zuerst eine Person.";
     SelectedMemberMissing: "selected user does not exist", "Dieses Mitglied gibt es nicht.";
-    BadName: "Enter a name with 1 to 64 characters.", "Gib einen Namen mit 1 bis 64 Zeichen ein.";
+    BadName: "Enter a name with 1 to 64 characters. Do not use invisible characters.", "Gib einen Namen mit 1 bis 64 Zeichen ein. Verwende keine unsichtbaren Zeichen.";
     DuplicateName: "This name already exists. Choose your name from the list.", "Diesen Namen gibt es bereits. Wähle deinen Namen aus der Liste.";
     ChooseMember: "Choose your name from the list. If it is missing, use Add a new member.", "Wähle deinen Namen aus der Liste. Wenn er fehlt, füge einen neuen Namen hinzu.";
     ExactNameRequired: "No member has this name. Type your name exactly as it is saved, or use Add a new member.", "Kein Mitglied hat diesen Namen. Gib deinen Namen genau so ein, wie er gespeichert ist, oder füge einen neuen Namen hinzu.";
     MemberMissing: "Member does not exist.", "Dieses Mitglied gibt es nicht.";
     DuplicateMember: "Member is already on this game.", "Dieses Mitglied ist bereits für dieses Spiel angemeldet.";
     SelectedListFull: "The selected list is full.", "Die ausgewählte Liste ist voll.";
+    PlayerPlacesFree: "The player list has free places. Add the member to the player list.", "Auf der Spielerliste sind noch Plätze frei. Füge das Mitglied der Spielerliste hinzu.";
     MemberNotWaiting: "Member is not on this waitlist.", "Dieses Mitglied steht nicht auf der Warteliste.";
     CannotMoveMember: "Member cannot move further in that direction.", "Dieses Mitglied kann nicht weiter in diese Richtung verschoben werden.";
     PastGameTime: "Choose a future time.", "Wähle einen Zeitpunkt in der Zukunft.";
     InvalidExistingTime: "The existing game time is invalid.", "Die bisherige Spielzeit ist ungültig.";
     GameStarted: "This game has already started.", "Dieses Spiel hat bereits begonnen.";
     DuplicateGame: "A game already exists at this date, time, and location.", "An diesem Ort gibt es zu diesem Datum und dieser Uhrzeit bereits ein Spiel.";
+    DuplicateSchedule: "A recurring game with this day, time and location already exists.", "Ein regelmäßiges Spiel mit diesem Tag, dieser Uhrzeit und diesem Ort gibt es schon.";
     InvalidReleaseTime: "Invalid release time.", "Die Freigabezeit ist ungültig.";
     BadSchedule: "Check the weekday, time, length, location, and capacities.", "Prüfe den Wochentag, die Uhrzeit, die Dauer, den Spielort und die Anzahl der Plätze.";
     BadDuration: "Enter a game length from 15 to 600 minutes.", "Gib eine Spieldauer von 15 bis 600 Minuten ein.";
@@ -114,6 +116,30 @@ pub enum AppError {
     StaleSlot,
 }
 
+/// Formats an error with each of its causes, for example
+/// `database error: migration 2 was previously applied but is missing ...`.
+pub fn with_causes(error: &dyn std::error::Error) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let cause_text = cause.to_string();
+        // Some errors, such as `sqlx::Error`, already show their source.
+        if !message.ends_with(&cause_text) {
+            message.push_str(": ");
+            message.push_str(&cause_text);
+        }
+        source = cause.source();
+    }
+    message
+}
+
+/// The cause chain of a failed request. [`log_errors`] prints it.
+///
+/// The chain contains only error texts. It does not contain names, cookies,
+/// or tokens from the request.
+#[derive(Clone, Debug)]
+struct ErrorCauses(String);
+
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let status = match &self {
@@ -138,6 +164,8 @@ impl IntoResponse for AppError {
             AppError::Forbidden(_) => StatusCode::FORBIDDEN,
             AppError::IdentityChanged | AppError::StaleSlot => StatusCode::CONFLICT,
         };
+        let causes = (status.is_server_error() || matches!(self, Self::Database(_)))
+            .then(|| ErrorCauses(with_causes(&self)));
         let problem = match self {
             Self::BadRequest(problem) | Self::Forbidden(problem) => problem,
             Self::IdentityChanged => Problem::IdentityChanged,
@@ -151,8 +179,36 @@ impl IntoResponse for AppError {
         };
         let mut response = (status, problem.message(Locale::En)).into_response();
         response.extensions_mut().insert(problem);
+        if let Some(causes) = causes {
+            response.extensions_mut().insert(causes);
+        }
         response
     }
+}
+
+/// Attaches the causes of `error` to `response` for [`log_errors`].
+pub(crate) fn record_causes(response: &mut Response, error: &dyn std::error::Error) {
+    response
+        .extensions_mut()
+        .insert(ErrorCauses(with_causes(error)));
+}
+
+/// Prints server errors and database errors to standard error.
+///
+/// The line has the method and the path, but not the query string.
+pub(crate) async fn log_errors(request: Request, next: Next) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
+    let mut response = next.run(request).await;
+    let causes = response.extensions_mut().remove::<ErrorCauses>();
+    if causes.is_some() || response.status().is_server_error() {
+        let causes = causes.map_or_else(|| "no cause recorded".into(), |causes| causes.0);
+        eprintln!(
+            "request failed: {method} {path} -> {}: {causes}",
+            response.status().as_u16()
+        );
+    }
+    response
 }
 
 #[derive(Template)]
@@ -215,4 +271,36 @@ pub(crate) async fn localize_response(mut request: Request, next: Next) -> Respo
         );
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn database_and_server_errors_record_their_causes() {
+        let response = AppError::Database(sqlx::Error::PoolClosed).into_response();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let causes = response.extensions().get::<ErrorCauses>().unwrap();
+        assert!(causes.0.starts_with("database error: "), "{}", causes.0);
+        assert!(causes.0.contains("closed pool"), "{}", causes.0);
+
+        let response = AppError::Configuration("broken").into_response();
+        assert_eq!(
+            response.extensions().get::<ErrorCauses>().unwrap().0,
+            "configuration error: broken"
+        );
+    }
+
+    #[test]
+    fn client_errors_record_no_causes() {
+        for error in [
+            AppError::BadRequest(Problem::BadName),
+            AppError::RateLimited,
+            AppError::StaleSlot,
+        ] {
+            let response = error.into_response();
+            assert!(response.extensions().get::<ErrorCauses>().is_none());
+        }
+    }
 }

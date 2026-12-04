@@ -11,12 +11,12 @@ with sqlite3.connect(sys.argv[1]) as db:
     db.execute("DELETE FROM slots")
     db.execute("UPDATE slot_schedules SET is_active = 0")
     db.executemany(
-        "INSERT INTO users (id, name, is_admin) VALUES (?, ?, ?)",
+        "INSERT INTO users (id, name) VALUES (?, ?)",
         [
-            (UUID(int=1001).bytes, "Scenario Alice", 0),
-            (UUID(int=1002).bytes, "Scenario Bob", 0),
-            (UUID(int=1003).bytes, "Scenario Admin", 1),
-            *[(UUID(int=1100 + index).bytes, f"Seed Player {index:02}", 0) for index in range(1, 15)],
+            (UUID(int=1001).bytes, "Scenario Alice"),
+            (UUID(int=1002).bytes, "Scenario Bob"),
+            (UUID(int=1003).bytes, "Scenario Admin"),
+            *[(UUID(int=1100 + index).bytes, f"Seed Player {index:02}") for index in range(1, 15)],
         ],
     )
     profile = sys.argv[2]
@@ -39,7 +39,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         )
     elif profile == "legacy":
         db.executemany(
-            "INSERT INTO users (id, name, is_admin) VALUES (?, ?, 0)",
+            "INSERT INTO users (id, name) VALUES (?, ?)",
             ((UUID(int=index).bytes, name) for index, name in enumerate(
                 ["Alex", "Ben", "Chris", "Dani", "Eli", "Farid", "Gio", "Hana", "Ira", "Jamali"],
                 start=1,

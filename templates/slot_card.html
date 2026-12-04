@@ -69,7 +69,7 @@
             </div>
             <label for="add-list-{{ slot.id }}">{{ lang.text.list }}</label>
             <select id="add-list-{{ slot.id }}" name="list">
-                <option value="players">{{ lang.text.player_list }}</option><option value="waitlist">{{ lang.text.waitlist }}</option>
+                <option value="players">{{ lang.text.player_list }}</option><option value="waitlist"{% if slot.players_full() %} selected{% endif %}>{{ lang.text.waitlist }}</option>
             </select>
             {% if !slot.waitlist.is_empty() %}<p class="muted">{{ lang.text.override_waitlist }}</p>{% endif %}
             <p class="muted">{{ lang.text.auto_promote_admin }}</p>

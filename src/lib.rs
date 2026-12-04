@@ -31,7 +31,7 @@ use axum::{
     Extension, Form, Router,
     body::Bytes,
     extract::{DefaultBodyLimit, Path, State},
-    http::{HeaderMap, HeaderName, HeaderValue, Uri, header},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
 };
@@ -41,7 +41,7 @@ use chrono_tz::Europe::Berlin;
 use error::{AppError, Problem};
 use serde::Deserialize;
 use sqlx::SqlitePool;
-use std::{path::Path as FsPath, time::Duration};
+use std::{path::Path as FsPath, sync::OnceLock, time::Duration};
 use subtle::ConstantTimeEq;
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
@@ -200,6 +200,9 @@ struct AdminLoginForm {
 /// Returns an error when configuration, pool initialization, or migrations fail.
 pub async fn app() -> Result<Router, AppError> {
     let brand = Brand::from_env()?;
+    let secure = parse_cookie_secure(std::env::var("COOKIE_SECURE").ok().as_deref())?;
+    // The first value stays. Only tests build more than one app in a process.
+    let _ = SECURE_COOKIES.set(secure);
     let database_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
         if FsPath::new("/data").is_dir() {
             "sqlite:///data/hoopline.db".to_string()
@@ -313,7 +316,8 @@ fn app_with_push_config(pool: SqlitePool, push_config: push::Config, brand: Bran
         ))
         .layer(axum::middleware::from_fn(error::localize_response))
         .layer(Extension(brand))
-        .layer(axum::middleware::from_fn(assets::set_cache_control))
+        .layer(axum::middleware::from_fn(assets::set_headers))
+        .layer(axum::middleware::from_fn(error::log_errors))
         .layer(TraceLayer::new_for_http())
 }
 
@@ -838,7 +842,10 @@ async fn select_user(
             .ok_or(AppError::BadRequest(Problem::ExactNameRequired))?
     } else if let Some(new_user_name) = form.new_user_name {
         let trimmed_name = new_user_name.trim();
-        if trimmed_name.is_empty() || trimmed_name.chars().count() > 64 {
+        if trimmed_name.is_empty()
+            || trimmed_name.chars().count() > 64
+            || trimmed_name.chars().any(is_invisible)
+        {
             return Err(AppError::BadRequest(Problem::BadName));
         }
         let exists: bool =
@@ -849,7 +856,7 @@ async fn select_user(
         if exists {
             return Err(AppError::BadRequest(Problem::DuplicateName));
         }
-        sqlx::query_scalar("INSERT INTO users (id, name, is_admin) VALUES (?, ?, 0) RETURNING id")
+        sqlx::query_scalar("INSERT INTO users (id, name) VALUES (?, ?) RETURNING id")
             .bind(Uuid::new_v4())
             .bind(trimmed_name)
             .fetch_one(&mut *tx)
@@ -878,6 +885,21 @@ async fn select_user(
         response.headers_mut().append(header::SET_COOKIE, cookie);
     }
     Ok(response)
+}
+
+/// Returns true for control characters and for common invisible or
+/// text-direction characters. Such characters make two names look the same.
+fn is_invisible(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character,
+            '\u{00AD}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
 }
 
 /// Sends a plain form post back to its game card.
@@ -1131,8 +1153,17 @@ async fn robots() -> &'static str {
     "User-agent: *\nDisallow: /"
 }
 
-async fn healthz() -> &'static str {
-    "ok"
+/// Returns `ok` when the database answers, and `503` when it does not.
+async fn healthz(State(pool): State<SqlitePool>) -> Response {
+    match sqlx::query("SELECT 1").execute(&pool).await {
+        Ok(_) => "ok".into_response(),
+        Err(error) => {
+            let mut response =
+                (StatusCode::SERVICE_UNAVAILABLE, "database unavailable").into_response();
+            error::record_causes(&mut response, &error);
+            response
+        }
+    }
 }
 
 async fn manifest(Extension(brand): Extension<Brand>) -> impl IntoResponse {
@@ -1167,6 +1198,46 @@ fn identity_cookie(value: &str, max_age: u32) -> Result<HeaderValue, AppError> {
     Ok(HeaderValue::from_str(&value)?)
 }
 
+/// Whether cookies get the `Secure` attribute. [`app`] sets it from `COOKIE_SECURE`.
+static SECURE_COOKIES: OnceLock<bool> = OnceLock::new();
+
 fn secure_cookies() -> bool {
-    std::env::var("COOKIE_SECURE").as_deref() == Ok("true")
+    SECURE_COOKIES.get().copied().unwrap_or(false)
+}
+
+/// Reads `COOKIE_SECURE`. An unset or empty value means `false`.
+///
+/// # Errors
+///
+/// Returns a configuration error for a value other than `true` or `false`.
+fn parse_cookie_secure(value: Option<&str>) -> Result<bool, AppError> {
+    match value {
+        None | Some("" | "false") => Ok(false),
+        Some("true") => Ok(true),
+        Some(_) => Err(AppError::Configuration(
+            "COOKIE_SECURE must be true or false",
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cookie_secure_accepts_only_true_or_false() {
+        assert!(!parse_cookie_secure(None).unwrap());
+        assert!(!parse_cookie_secure(Some("")).unwrap());
+        assert!(!parse_cookie_secure(Some("false")).unwrap());
+        assert!(parse_cookie_secure(Some("true")).unwrap());
+        for value in ["1", "0", "yes", "TRUE", "True", " true"] {
+            assert!(
+                matches!(
+                    parse_cookie_secure(Some(value)),
+                    Err(AppError::Configuration(_))
+                ),
+                "{value}"
+            );
+        }
+    }
 }
