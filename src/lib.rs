@@ -18,7 +18,7 @@ mod themes;
 use crate::{
     activity::BookingsChoice,
     db::{
-        CancelOutcome, MoveDirection, PromoteOutcome, RosterList, SignupOutcome, admin_add_member,
+        CancelOutcome, MoveDirection, PromoteOutcome, SignupOutcome, admin_add_member,
         admin_move_waiter, cancel_booking_checked, cancel_booking_for_slot, create_upcoming_slots,
         find_slot, list_slots, list_users, promote_waitlist_checked,
     },
@@ -97,7 +97,6 @@ struct SlotCardTemplate {
 struct AdminAddForm {
     user_id: Uuid,
     revision: i64,
-    list: RosterList,
 }
 
 #[derive(Deserialize)]
@@ -715,19 +714,21 @@ async fn admin_add_slot_user(
     current_user: AdminIdentity,
     Form(form): Form<AdminAddForm>,
 ) -> Result<Response, AppError> {
-    admin_add_member(
+    let list = admin_add_member(
         &pool,
         current_user.admin_id(),
         slot_id,
         form.user_id,
         form.revision,
-        form.list,
     )
     .await?;
     if current_user.is_plain_form() {
         return Ok(card_redirect(slot_id));
     }
-    let feedback = lang.text.member_added;
+    let feedback = match list {
+        activity::BookingList::Players => lang.text.member_added_to_players,
+        activity::BookingList::Waitlist => lang.text.member_added_to_waitlist,
+    };
     render_admin_card(&pool, slot_id, current_user.id(), lang, feedback).await
 }
 

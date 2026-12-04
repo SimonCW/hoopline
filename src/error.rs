@@ -53,8 +53,6 @@ problems! {
     ExactNameRequired: "No member has this name. Type your name exactly as it is saved, or use Add a new member.", "Kein Mitglied hat diesen Namen. Gib deinen Namen genau so ein, wie er gespeichert ist, oder füge einen neuen Namen hinzu.";
     MemberMissing: "Member does not exist.", "Dieses Mitglied gibt es nicht.";
     DuplicateMember: "Member is already on this game.", "Dieses Mitglied ist bereits für dieses Spiel angemeldet.";
-    SelectedListFull: "The selected list is full.", "Die ausgewählte Liste ist voll.";
-    PlayerPlacesFree: "The player list has free places. Add the member to the player list.", "Auf der Spielerliste sind noch Plätze frei. Füge das Mitglied der Spielerliste hinzu.";
     MemberNotWaiting: "Member is not on this waitlist.", "Dieses Mitglied steht nicht auf der Warteliste.";
     CannotMoveMember: "Member cannot move further in that direction.", "Dieses Mitglied kann nicht weiter in diese Richtung verschoben werden.";
     PastGameTime: "Choose a future time.", "Wähle einen Zeitpunkt in der Zukunft.";

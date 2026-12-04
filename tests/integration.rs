@@ -927,7 +927,7 @@ async fn selecting_another_member_revokes_admin_session() {
 #[tokio::test]
 async fn admin_can_append_members_and_reorder_waitlist_with_revision_checks() {
     let pool = test_pool().await;
-    // Game 1 has 6 players. The admin can add waiters only to a full player list.
+    // Game 1 has 6 players. With 6 places, admin adds go to the waitlist.
     sqlx::query("UPDATE slots SET max_players = 6 WHERE id = 1")
         .execute(&pool)
         .await
@@ -955,7 +955,7 @@ async fn admin_can_append_members_and_reorder_waitlist_with_revision_checks() {
         .clone()
         .oneshot(post(
             add,
-            "user_id=00000000-0000-0000-0000-000000000007&revision=0&list=waitlist",
+            "user_id=00000000-0000-0000-0000-000000000007&revision=0",
             "user_id=00000000-0000-0000-0000-000000000002",
         ))
         .await
@@ -965,7 +965,7 @@ async fn admin_can_append_members_and_reorder_waitlist_with_revision_checks() {
         .clone()
         .oneshot(post(
             add,
-            "user_id=00000000-0000-0000-0000-000000000007&revision=0&list=waitlist",
+            "user_id=00000000-0000-0000-0000-000000000007&revision=0",
             "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
         ))
         .await
@@ -975,7 +975,7 @@ async fn admin_can_append_members_and_reorder_waitlist_with_revision_checks() {
         .clone()
         .oneshot(post(
             add,
-            "user_id=00000000-0000-0000-0000-000000000008&revision=0&list=waitlist",
+            "user_id=00000000-0000-0000-0000-000000000008&revision=0",
             "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
         ))
         .await
@@ -985,7 +985,7 @@ async fn admin_can_append_members_and_reorder_waitlist_with_revision_checks() {
         .clone()
         .oneshot(post(
             add,
-            "user_id=00000000-0000-0000-0000-000000000008&revision=1&list=waitlist",
+            "user_id=00000000-0000-0000-0000-000000000008&revision=1",
             "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
         ))
         .await
@@ -1057,7 +1057,7 @@ async fn stale_admin_remove_and_promote_leave_bookings_unchanged() {
 #[tokio::test]
 async fn admin_roster_actions_work_after_a_game_starts() {
     let pool = test_pool().await;
-    // Game 1 has 6 players. The admin can add waiters only to a full player list.
+    // Game 1 has 6 players. With 6 places, admin adds go to the waitlist.
     sqlx::query("UPDATE slots SET datetime = '2000-01-01T20:00:00Z', max_players = 6 WHERE id = 1")
         .execute(&pool)
         .await
@@ -1079,11 +1079,11 @@ async fn admin_roster_actions_work_after_a_game_starts() {
     for (uri, body) in [
         (
             "/admin/slots/1/add",
-            "user_id=00000000-0000-0000-0000-000000000007&revision=0&list=waitlist",
+            "user_id=00000000-0000-0000-0000-000000000007&revision=0",
         ),
         (
             "/admin/slots/1/add",
-            "user_id=00000000-0000-0000-0000-000000000008&revision=1&list=waitlist",
+            "user_id=00000000-0000-0000-0000-000000000008&revision=1",
         ),
         (
             "/admin/slots/1/move/00000000-0000-0000-0000-000000000008",
@@ -1119,35 +1119,84 @@ async fn admin_roster_actions_work_after_a_game_starts() {
     assert_eq!(slot.revision, 5);
 }
 
+/// Posts an admin add for game 1 with HTMX and the given language.
+fn admin_add_request(member: u128, revision: i64, language: &str) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri("/admin/slots/1/add")
+        .header(
+            header::COOKIE,
+            "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
+        )
+        .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
+        .header(header::ACCEPT_LANGUAGE, language)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(format!(
+            "user_id={}&revision={revision}",
+            player(member)
+        )))
+        .unwrap()
+}
+
 #[tokio::test]
-async fn admin_cannot_add_a_waiter_while_player_places_are_free() {
+async fn admin_add_places_members_like_a_signup() {
     let pool = test_pool().await;
+    // Game 1 has 6 players. One place and one waitlist place are free.
+    sqlx::query("UPDATE slots SET max_players = 7, max_waitlist = 1 WHERE id = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
     let app = app_with_pool(pool.clone());
-    let admin = "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session";
-    let body = "user_id=00000000-0000-0000-0000-000000000007&revision=0&list=waitlist";
-    let htmx = |language: &str| {
-        Request::builder()
-            .method("POST")
-            .uri("/admin/slots/1/add")
-            .header(header::COOKIE, admin)
-            .header("x-hoopline-user", "00000000-0000-0000-0000-000000000001")
-            .header(header::ACCEPT_LANGUAGE, language)
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(Body::from(body))
-            .unwrap()
-    };
+    let response = app
+        .clone()
+        .oneshot(admin_add_request(7, 0, "en"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response_body_string(response)
+            .await
+            .contains("Member added to the player list.")
+    );
+    let response = app
+        .clone()
+        .oneshot(admin_add_request(8, 1, "de"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response_body_string(response)
+            .await
+            .contains("Mitglied zur Warteliste hinzugefügt.")
+    );
+    let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
+    assert_eq!(slot.player_ids().last(), Some(&player(7)));
+    assert_eq!(slot.waitlist_ids(), vec![player(8)]);
+    let lists: Vec<(String, String)> = sqlx::query_as(
+        "SELECT kind, json_extract(details, '$.list') FROM activity_log ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        lists,
+        [
+            ("admin.added".into(), "players".into()),
+            ("admin.added".into(), "waitlist".into())
+        ]
+    );
+
+    // Both lists are full now.
     let before = booking_state(&pool).await;
     for (language, message) in [
-        (
-            "en",
-            "The player list has free places. Add the member to the player list.",
-        ),
-        (
-            "de",
-            "Auf der Spielerliste sind noch Plätze frei. Füge das Mitglied der Spielerliste hinzu.",
-        ),
+        ("en", "slot and waitlist are already full"),
+        ("de", "Spielerliste und Warteliste sind bereits voll."),
     ] {
-        let response = app.clone().oneshot(htmx(language)).await.unwrap();
+        let response = app
+            .clone()
+            .oneshot(admin_add_request(9, 2, language))
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{language}");
         assert!(
             response_body_string(response).await.contains(message),
@@ -1158,20 +1207,41 @@ async fn admin_cannot_add_a_waiter_while_player_places_are_free() {
     let response = app
         .oneshot(plain_post(
             "/admin/slots/1/add?as=00000000-0000-0000-0000-000000000001",
-            admin,
+            "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session",
             Some("same-origin"),
-            body,
+            "user_id=00000000-0000-0000-0000-000000000009&revision=2",
         ))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(booking_state(&pool).await, before);
-    assert_eq!(db::find_slot(&pool, 1).await.unwrap().unwrap().revision, 0);
+    assert_eq!(db::find_slot(&pool, 1).await.unwrap().unwrap().revision, 2);
     let activity: i64 = sqlx::query_scalar("SELECT count(*) FROM activity_log")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(activity, 0);
+    assert_eq!(activity, 2);
+}
+
+#[tokio::test]
+async fn admin_add_after_the_start_places_like_a_signup() {
+    let pool = test_pool().await;
+    sqlx::query("UPDATE slots SET datetime = '2000-01-01T20:00:00Z', max_players = 7 WHERE id = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let app = app_with_pool(pool.clone());
+    for (member, revision) in [(7, 0), (8, 1)] {
+        let response = app
+            .clone()
+            .oneshot(admin_add_request(member, revision, "en"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{member}");
+    }
+    let slot = db::find_slot(&pool, 1).await.unwrap().unwrap();
+    assert_eq!(slot.player_ids().last(), Some(&player(7)));
+    assert_eq!(slot.waitlist_ids(), vec![player(8)]);
 }
 
 #[tokio::test]
@@ -3312,7 +3382,7 @@ async fn plain_signup_redirects_to_the_card_and_htmx_still_gets_the_card() {
 #[tokio::test]
 async fn plain_admin_roster_posts_redirect_to_the_card() {
     let pool = test_pool().await;
-    // Game 1 has 6 players. The admin can add waiters only to a full player list.
+    // Game 1 has 6 players. With 6 places, admin adds go to the waitlist.
     sqlx::query("UPDATE slots SET max_players = 6 WHERE id = 1")
         .execute(&pool)
         .await
@@ -3325,7 +3395,7 @@ async fn plain_admin_roster_posts_redirect_to_the_card() {
             "/admin/slots/1/add?as=00000000-0000-0000-0000-000000000001",
             admin,
             Some("same-origin"),
-            "user_id=00000000-0000-0000-0000-000000000007&revision=0&list=waitlist",
+            "user_id=00000000-0000-0000-0000-000000000007&revision=0",
         ))
         .await
         .unwrap();
@@ -3371,7 +3441,7 @@ async fn cross_site_plain_posts_are_rejected_without_changes() {
             (
                 "/admin/slots/3/add?as=00000000-0000-0000-0000-000000000001",
                 admin,
-                "user_id=00000000-0000-0000-0000-000000000007&revision=1&list=players",
+                "user_id=00000000-0000-0000-0000-000000000007&revision=1",
             ),
             (
                 "/admin/slots/1/remove/00000000-0000-0000-0000-000000000002?as=00000000-0000-0000-0000-000000000001",

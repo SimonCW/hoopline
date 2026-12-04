@@ -566,8 +566,7 @@ copybook! {
     admin_search_many: "{count} matching members.", "{count} passende Mitglieder.";
     admin_search_selected: "{name} selected. Choose the list, then Add member.", "{name} ausgewählt. Wähle die Liste und dann „Mitglied hinzufügen“.";
     admin_search_required: "Select a member from the suggestions.", "Wähle ein Mitglied aus den Vorschlägen.";
-    list: "List", "Liste";
-    override_waitlist: "Adding a player overrides the waitlist order.", "Wenn du jemanden zur Spielerliste hinzufügst, umgehst du die Reihenfolge der Warteliste.";
+    admin_add_placement: "The member gets a free player place. When the player list is full, the member goes on the waitlist.", "Das Mitglied bekommt einen freien Platz auf der Spielerliste. Wenn die Spielerliste voll ist, kommt es auf die Warteliste.";
     auto_promote_admin: "A waitlisted member moves up automatically when a player is removed.", "Wenn du jemanden von der Spielerliste entfernst, rückt automatisch ein Mitglied von der Warteliste nach.";
     add_member: "Add member", "Mitglied hinzufügen";
     who_plays: "Who's playing?", "Wer spielt mit?";
@@ -624,7 +623,8 @@ copybook! {
     booking_cancelled: "Booking cancelled. You are no longer on this list.", "Anmeldung zurückgezogen. Du stehst nicht mehr auf der Liste.";
     player_removed: "Player removed. The waitlist has been updated.", "Person entfernt. Die Warteliste wurde aktualisiert.";
     waitlist_promoted: "Waitlist player promoted.", "Person von der Warteliste nachgerückt.";
-    member_added: "Member added.", "Mitglied hinzugefügt.";
+    member_added_to_players: "Member added to the player list.", "Mitglied zur Spielerliste hinzugefügt.";
+    member_added_to_waitlist: "Member added to the waitlist.", "Mitglied zur Warteliste hinzugefügt.";
     waitlist_updated: "Waitlist updated.", "Warteliste aktualisiert.";
     alert_failed_booking: "Alerts could not be enabled. Check your booking here.", "Benachrichtigungen konnten nicht aktiviert werden. Prüfe deine Anmeldung hier.";
     alert_on: "Promotion alerts are on for this device.", "Benachrichtigungen zum Nachrücken sind auf diesem Gerät aktiv.";

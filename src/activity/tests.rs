@@ -6,7 +6,10 @@ use super::{
     ActivityKind, BookingActivity, BookingDetails, BookingList, BookingsChoice, ExtraDetails,
     GameEditDetails, RemovalReason, record_booking_at,
 };
-use crate::db::{self, CancelOutcome, SignupOutcome};
+use crate::{
+    db::{self, CancelOutcome, SignupOutcome},
+    error::{AppError, Problem},
+};
 
 const fn player(n: u128) -> Uuid {
     Uuid::from_u128(n)
@@ -503,7 +506,7 @@ async fn member_kinds(pool: &SqlitePool) -> i64 {
 #[tokio::test]
 async fn admin_add_records_the_admin_and_the_added_member() {
     let pool = fixture().await;
-    db::admin_add_member(&pool, ADMIN_ID, 1, player(1), 0, db::RosterList::Players)
+    db::admin_add_member(&pool, ADMIN_ID, 1, player(1), 0)
         .await
         .unwrap();
     let rows = logged(&pool).await;
@@ -593,10 +596,10 @@ async fn admin_move_records_both_positions_after_the_swap() {
     .execute(&pool)
     .await
     .unwrap();
-    db::admin_add_member(&pool, ADMIN_ID, 1, player(1), 0, db::RosterList::Waitlist)
+    db::admin_add_member(&pool, ADMIN_ID, 1, player(1), 0)
         .await
         .unwrap();
-    db::admin_add_member(&pool, ADMIN_ID, 1, player(2), 1, db::RosterList::Waitlist)
+    db::admin_add_member(&pool, ADMIN_ID, 1, player(2), 1)
         .await
         .unwrap();
     db::admin_move_waiter(&pool, ADMIN_ID, 1, player(2), 2, db::MoveDirection::Up)
@@ -662,19 +665,19 @@ async fn admin_promotion_records_the_waitlist_snapshot() {
 #[tokio::test]
 async fn rejected_admin_actions_do_not_create_activity() {
     let pool = fixture().await;
+    // Both lists are full: one player and one waiter.
     db::signup_for_slot(&pool, 1, player(1)).await.unwrap();
-    assert!(
-        db::admin_add_member(&pool, ADMIN_ID, 1, player(1), 1, db::RosterList::Waitlist)
-            .await
-            .is_err()
-    );
-    assert!(
-        db::admin_add_member(&pool, ADMIN_ID, 1, player(2), 1, db::RosterList::Players)
-            .await
-            .is_err()
-    );
+    db::signup_for_slot(&pool, 1, player(2)).await.unwrap();
+    assert!(matches!(
+        db::admin_add_member(&pool, ADMIN_ID, 1, player(1), 2).await,
+        Err(AppError::BadRequest(Problem::DuplicateMember))
+    ));
+    assert!(matches!(
+        db::admin_add_member(&pool, ADMIN_ID, 1, player(3), 2).await,
+        Err(AppError::BadRequest(Problem::ListsFull))
+    ));
     assert_eq!(
-        db::cancel_booking_checked(&pool, ADMIN_ID, 1, player(2), None)
+        db::cancel_booking_checked(&pool, ADMIN_ID, 1, player(3), None)
             .await
             .unwrap(),
         CancelOutcome::NotSignedUp
@@ -685,7 +688,7 @@ async fn rejected_admin_actions_do_not_create_activity() {
             .unwrap(),
         db::PromoteOutcome::PlayerListFull
     );
-    assert_eq!(count(&pool).await, 1);
+    assert_eq!(count(&pool).await, 2);
 }
 
 async fn roster(pool: &SqlitePool) -> (Vec<Uuid>, Vec<Uuid>, i64) {
@@ -708,9 +711,7 @@ async fn activity_failure_rolls_back_admin_changes() {
     .await
     .unwrap();
     let before = roster(&pool).await;
-    assert_trigger_failure(
-        db::admin_add_member(&pool, ADMIN_ID, 1, ADMIN_ID.0, 0, db::RosterList::Players).await,
-    );
+    assert_trigger_failure(db::admin_add_member(&pool, ADMIN_ID, 1, ADMIN_ID.0, 0).await);
     assert_trigger_failure(
         db::admin_move_waiter(&pool, ADMIN_ID, 1, player(3), 0, db::MoveDirection::Up).await,
     );
@@ -752,7 +753,7 @@ async fn admin_replacement_starts_a_new_lifecycle() {
     db::cancel_booking_checked(&pool, ADMIN_ID, 1, player(1), Some(1))
         .await
         .unwrap();
-    db::admin_add_member(&pool, ADMIN_ID, 1, player(1), 2, db::RosterList::Players)
+    db::admin_add_member(&pool, ADMIN_ID, 1, player(1), 2)
         .await
         .unwrap();
     db::cancel_booking_for_slot(&pool, 1, player(1))
@@ -795,16 +796,9 @@ async fn admin_edits(pool: &SqlitePool) {
         .await
         .unwrap();
     let revision = db::find_slot(pool, 1).await.unwrap().unwrap().revision;
-    db::admin_add_member(
-        pool,
-        ADMIN_ID,
-        1,
-        player(1),
-        revision,
-        db::RosterList::Waitlist,
-    )
-    .await
-    .unwrap();
+    db::admin_add_member(pool, ADMIN_ID, 1, player(1), revision)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
