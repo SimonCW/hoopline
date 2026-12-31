@@ -4299,3 +4299,157 @@ async fn deleted_member_is_signed_out_and_name_is_free() {
     let page = response_body_string(page).await;
     assert!(page.contains("The member is deleted."));
 }
+
+/// Builds an HTMX request that identifies the member, as the card does.
+fn htmx_post(uri: &str, user: &str) -> Request<Body> {
+    static CLIENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    let client = CLIENT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header(header::COOKIE, format!("user_id={user}"))
+        .header("X-Hoopline-User", user)
+        .header("HX-Request", "true")
+        .header(
+            "x-forwarded-for",
+            format!("10.7.{}.{}", client / 250, client % 250 + 1),
+        )
+        .body(Body::empty())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_cancellation_appears_in_the_public_list_on_the_card() {
+    let pool = test_pool().await;
+    let app = app_with_pool(pool.clone());
+    let ben = "00000000-0000-0000-0000-000000000002";
+    // Game 3 has no cancellation, so no card shows the section yet.
+    let page = response_body_string(
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/slots")
+                    .header(header::COOKIE, format!("user_id={ben}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(!page.contains("data-testid=\"cancellations\""), "{page}");
+
+    // Ben cancels game 1. The returned card names him with a date and a time.
+    let card = response_body_string(
+        app.clone()
+            .oneshot(htmx_post("/slots/1/cancel", ben))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(card.contains("data-testid=\"cancellations\""), "{card}");
+    assert!(
+        card.contains(">Cancellations <span>1 cancellation<"),
+        "{card}"
+    );
+    let row = card
+        .split("data-testid=\"cancellation-row\"")
+        .nth(1)
+        .unwrap_or_default();
+    assert!(row.contains("Ben"), "{card}");
+    assert!(!row.contains("removed by admin"), "{card}");
+    let year = chrono::Utc::now().format("%Y").to_string();
+    assert!(row.contains(&year), "{card}");
+
+    // Another member sees the same entry. The list is public, not personal.
+    let page = response_body_string(
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/slots")
+                    .header(
+                        header::COOKIE,
+                        "user_id=00000000-0000-0000-0000-000000000007",
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(page.contains("data-testid=\"cancellations\""), "{page}");
+    assert!(
+        page.contains(">Cancellations <span>1 cancellation<"),
+        "{page}"
+    );
+    assert!(page.contains("Ben"), "{page}");
+
+    // The German page uses the German copy.
+    let page = response_body_string(
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/slots")
+                    .header(
+                        header::COOKIE,
+                        "user_id=00000000-0000-0000-0000-000000000007; hoopline_lang=de",
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(page.contains(">Absagen <span>1 Absage<"), "{page}");
+
+    // A new signup for the same game removes the entry again.
+    let card = response_body_string(
+        app.oneshot(htmx_post("/slots/1/signup", ben))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(!card.contains("data-testid=\"cancellations\""), "{card}");
+}
+
+#[tokio::test]
+async fn an_admin_removal_is_public_and_marked_on_the_card() {
+    let pool = test_pool().await;
+    let app = app_with_pool(pool.clone());
+    let admin = "user_id=00000000-0000-0000-0000-000000000001; admin_session=test-session";
+    let response = app
+        .clone()
+        .oneshot(plain_post(
+            "/admin/slots/1/remove/00000000-0000-0000-0000-000000000002?as=00000000-0000-0000-0000-000000000001",
+            admin,
+            Some("same-origin"),
+            "revision=0",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    // A member who had nothing to do with the removal sees it.
+    let page = response_body_string(
+        app.oneshot(
+            Request::builder()
+                .uri("/slots")
+                .header(
+                    header::COOKIE,
+                    "user_id=00000000-0000-0000-0000-000000000007",
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap(),
+    )
+    .await;
+    let row = page
+        .split("data-testid=\"cancellation-row\"")
+        .nth(1)
+        .unwrap_or_default();
+    assert!(row.contains("Ben"), "{page}");
+    assert!(row.contains("removed by admin"), "{page}");
+}

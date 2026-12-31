@@ -155,7 +155,7 @@
         scope.querySelectorAll("[data-feedback]").forEach(message => { message.hidden = true; });
         document.getElementById("global-error-banner").hidden = true;
         openRosters.clear();
-        document.querySelectorAll(".roster[open]").forEach(roster => openRosters.add(roster.id));
+        document.querySelectorAll("[data-expandable][open]").forEach(roster => openRosters.add(roster.id));
     });
     body.addEventListener("htmx:afterRequest", (event) => {
         event.detail.elt.querySelectorAll?.("[data-push-preparation]").forEach(input => input.remove());
@@ -219,7 +219,7 @@
         }
     });
     body.addEventListener("toggle", event => {
-        if (event.target.matches?.(".roster")) {
+        if (event.target.matches?.("[data-expandable]")) {
             if (event.target.open) openRosters.add(event.target.id);
             else openRosters.delete(event.target.id);
         }

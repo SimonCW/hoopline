@@ -781,7 +781,9 @@ pub async fn list_slots_at(
     .fetch_all(pool)
     .await?;
 
-    slots_from_rows(rows)
+    let mut slots = slots_from_rows(rows)?;
+    crate::history::attach_departures(pool, &mut slots).await?;
+    Ok(slots)
 }
 
 /// Returns a single slot with booking names split into players and waitlist.
@@ -817,6 +819,7 @@ pub async fn find_slot(pool: &SqlitePool, slot_id: i64) -> Result<Option<Slot>, 
     .await?;
 
     let mut slots = slots_from_rows(rows)?;
+    crate::history::attach_departures(pool, &mut slots).await?;
     Ok(slots.pop())
 }
 
@@ -1296,6 +1299,7 @@ fn slots_from_rows(rows: Vec<SqliteRow>) -> Result<Vec<Slot>, sqlx::Error> {
                 duration_minutes: row.try_get("duration_minutes")?,
                 players: Vec::new(),
                 waitlist: Vec::new(),
+                departures: Vec::new(),
             });
         }
 

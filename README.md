@@ -237,8 +237,73 @@ Signup snapshots show the new booking. Cancellation and promotion snapshots show
 the booking before the change. A promotion always changes `waitlist` to `players`.
 New action kinds can add their own JSON fields without a new table. Change
 `schema_version` if the meaning or structure of existing details changes.
-The app only appends entries. It has no log UI or public log endpoint.
-Keep database access restricted: the log contains member names and booking history.
+The app only appends entries. One public read exists: the **Cancellations**
+section of a game card, described below. There is no other log UI and no log
+endpoint. Keep database access restricted: the log contains member names and
+booking history.
+
+### Public cancellations on a game card
+
+Each game card can show a **Cancellations** section below **Who's playing?**.
+It names the members who left the player list of that game. The purpose is to
+make a late pull-out visible, because a pull-out a few hours before the game
+drops the game below 15 players.
+
+The section shows a name and the local date and time of the departure. It shows
+`removed by admin` when an admin removed the member. It shows nothing else: no
+time before the start, no "late" mark, no colour warning, and no count per
+member. A cancellation can have many reasons, including illness and injury, so
+the app states the facts and adds no judgement.
+
+The section follows these rules:
+
+- Only departures from the **player list** count
+  (`json_extract(details, '$.list') = 'players'`). A waiter who leaves takes no
+  place from the team.
+- `booking.cancelled` and `admin.removed` both count. Otherwise a member could
+  avoid the list by asking an admin to remove them.
+- A removal from **Edit this game** does not count
+  (`details.reason = 'game_edit_clear'`). The admin cleared the roster.
+- A member with a booking for that game now does not appear. A cancellation by
+  mistake followed by a new sign-up leaves no mark.
+- One row per member: the last departure.
+- The name comes from the `users` table, so a renamed member appears with the
+  new name. A deleted member does not appear at all; the activity log keeps the
+  history.
+
+The section only exists while the game card is on the page. `/slots` shows games
+from the current Berlin calendar day onward, so a row disappears with its game
+on the next day.
+
+Member selection is not authentication. Anyone can select another name and
+cancel. The roster already carries this risk, but this section leaves a visible
+mark against a named member. Keep this in mind before you widen the feature.
+
+This is the query that the game card runs. It binds a JSON array of game IDs, so
+one statement serves one game and a whole page. SQLite takes the bare columns of
+a `max()` group from the row with the maximum, so each member shows their last
+departure:
+
+<!-- readme-query: public-cancellations -->
+```sql
+SELECT a.slot_id AS slot_id,
+       u.name AS name,
+       a.occurred_at AS occurred_at,
+       a.kind = 'admin.removed' AS by_admin,
+       max(a.id) AS last_id
+FROM activity_log a
+JOIN users u ON u.id = a.subject_user_id
+WHERE a.slot_id IN (SELECT value FROM json_each(?))
+  AND a.kind IN ('booking.cancelled', 'admin.removed')
+  AND json_extract(a.details, '$.list') = 'players'
+  AND json_extract(a.details, '$.reason') IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM bookings b
+      WHERE b.slot_id = a.slot_id AND b.user_id = a.subject_user_id
+  )
+GROUP BY a.slot_id, a.subject_user_id
+ORDER BY a.slot_id, last_id DESC
+```
 
 For example, this query counts player cancellations on game day within two hours
 before the start. It excludes waitlist departures and cancellations after start:

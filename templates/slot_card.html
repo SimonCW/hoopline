@@ -73,7 +73,7 @@
         </form>
     </details>
     {% endif %}
-    <details id="roster-{{ slot.id }}" class="roster">
+    <details id="roster-{{ slot.id }}" class="roster" data-expandable>
         <summary>{{ lang.text.who_plays }} <span>{{ lang.locale.roster_summary(slot) }}</span></summary>
         <div class="roster-columns">
             <section aria-labelledby="players-{{ slot.id }}">
@@ -131,4 +131,22 @@
             </section>
         </div>
     </details>
+    {% if !slot.departures.is_empty() %}
+    <details id="cancellations-{{ slot.id }}" class="cancellations" data-expandable data-testid="cancellations">
+        <summary>{{ lang.text.cancellations }} <span>{{ lang.locale.cancellation_summary(slot) }}</span></summary>
+        <div class="cancellation-body">
+            <ul class="roster-list cancellation-list" aria-label="{{ lang.text.cancellations }}">
+                {% for departure in slot.departures %}
+                <li data-testid="cancellation-row">
+                    <div class="roster-row">
+                        <span class="member-name">{{ departure.name }}</span>
+                        <span class="cancellation-time">{{ lang.locale.local_time(departure.local_time()) }}{% if departure.by_admin %} · {{ lang.text.removed_by_admin }}{% endif %}</span>
+                    </div>
+                </li>
+                {% endfor %}
+            </ul>
+            <p class="muted">{{ lang.text.cancellations_help }}</p>
+        </div>
+    </details>
+    {% endif %}
 </article>

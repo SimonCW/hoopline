@@ -245,6 +245,17 @@ impl Locale {
         }
     }
 
+    /// Counts the members who left the player list of a game.
+    pub(crate) fn cancellation_summary(self, slot: &Slot) -> String {
+        let count = slot.departures.len();
+        match (self, count) {
+            (Self::En, 1) => "1 cancellation".into(),
+            (Self::En, _) => format!("{count} cancellations"),
+            (Self::De, 1) => "1 Absage".into(),
+            (Self::De, _) => format!("{count} Absagen"),
+        }
+    }
+
     /// The question on the cancel confirmation page for members without JavaScript.
     pub(crate) fn cancel_question(self, slot: &Slot) -> String {
         // Inside a sentence, "Today" would need a lower-case letter. Use the date.
@@ -591,6 +602,9 @@ copybook! {
     up: "Up", "Nach oben";
     down: "Down", "Nach unten";
     confirm_remove_waiter: "Remove this waitlist member?", "Dieses Mitglied von der Warteliste entfernen?";
+    cancellations: "Cancellations", "Absagen";
+    cancellations_help: "Members who left the player list of this game. The list shows the name and the time. A cancellation can have many reasons.", "Mitglieder, die ihre Anmeldung für dieses Spiel zurückgezogen haben. Die Liste zeigt den Namen und die Uhrzeit. Eine Absage kann viele Gründe haben.";
+    removed_by_admin: "removed by admin", "vom Admin entfernt";
     waitlist_help: "First in line moves up automatically when a player cancels. Check your booking here. Promotion alerts depend on this device and may not arrive.", "Wird ein Platz frei, rückt die erste Person auf der Warteliste automatisch nach. Prüfe deine Anmeldung hier. Ob Benachrichtigungen ankommen, hängt von diesem Gerät ab.";
     admin_login: "Admin login", "Admin-Anmeldung";
     password: "Password", "Passwort";
@@ -715,7 +729,27 @@ mod tests {
             duration_minutes: 120,
             players: (1..=players).map(entry).collect(),
             waitlist: (101..101 + waiting).map(entry).collect(),
+            departures: Vec::new(),
         }
+    }
+
+    #[test]
+    fn cancellation_summary_counts_departures_in_both_languages() {
+        use crate::models::Departure;
+        let departure = Departure {
+            name: "Member 1".into(),
+            occurred_at: chrono::Utc::now(),
+            by_admin: false,
+        };
+        let mut slot = game("2099-01-05T19:00:00Z", 1, 0);
+        assert_eq!(Locale::En.cancellation_summary(&slot), "0 cancellations");
+        assert_eq!(Locale::De.cancellation_summary(&slot), "0 Absagen");
+        slot.departures = vec![departure.clone()];
+        assert_eq!(Locale::En.cancellation_summary(&slot), "1 cancellation");
+        assert_eq!(Locale::De.cancellation_summary(&slot), "1 Absage");
+        slot.departures = vec![departure.clone(), departure];
+        assert_eq!(Locale::En.cancellation_summary(&slot), "2 cancellations");
+        assert_eq!(Locale::De.cancellation_summary(&slot), "2 Absagen");
     }
 
     #[test]

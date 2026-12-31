@@ -7,6 +7,7 @@ mod brand;
 mod clock;
 pub mod db;
 pub mod error;
+mod history;
 mod i18n;
 mod identity;
 pub mod models;
