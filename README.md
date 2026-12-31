@@ -250,7 +250,8 @@ make a late pull-out visible, because a pull-out a few hours before the game
 drops the game below 15 players.
 
 The section shows a name and the local date and time of the departure. It shows
-`removed by admin` when an admin removed the member. It shows nothing else: no
+`removed by admin` when somebody else removed the member, so an admin who
+removes their own booking is not marked. It shows nothing else: no
 time before the start, no "late" mark, no colour warning, and no count per
 member. A cancellation can have many reasons, including illness and injury, so
 the app states the facts and adds no judgement.
@@ -266,6 +267,10 @@ The section follows these rules:
   (`details.reason = 'game_edit_clear'`). The admin cleared the roster.
 - A member with a booking for that game now does not appear. A cancellation by
   mistake followed by a new sign-up leaves no mark.
+- A departure that a later roster clear undid does not appear. A member who
+  cancelled, signed up again, and then lost that booking to **Edit this game**
+  does not get the old mark back. A later player-list departure of their own
+  still counts.
 - One row per member: the last departure.
 - The name comes from the `users` table, so a renamed member appears with the
   new name. A deleted member does not appear at all; the activity log keeps the
@@ -280,26 +285,37 @@ cancel. The roster already carries this risk, but this section leaves a visible
 mark against a named member. Keep this in mind before you widen the feature.
 
 This is the query that the game card runs. It binds a JSON array of game IDs, so
-one statement serves one game and a whole page. SQLite takes the bare columns of
-a `max()` group from the row with the maximum, so each member shows their last
-departure:
+one statement serves one game and a whole page. The unary `+` on `kind` keeps
+the planner on `activity_log_slot_time`: without it, SQLite prefers
+`activity_log_kind_time` and reads every cancellation ever written, so the cost
+would grow with the whole log instead of with the number of games on the page.
+SQLite takes the bare columns of a `max()` group from the row with the maximum,
+so each member shows their last departure:
 
 <!-- readme-query: public-cancellations -->
 ```sql
 SELECT a.slot_id AS slot_id,
        u.name AS name,
        a.occurred_at AS occurred_at,
-       a.kind = 'admin.removed' AS by_admin,
+       a.actor_user_id IS NOT a.subject_user_id AS by_admin,
        max(a.id) AS last_id
 FROM activity_log a
 JOIN users u ON u.id = a.subject_user_id
 WHERE a.slot_id IN (SELECT value FROM json_each(?))
-  AND a.kind IN ('booking.cancelled', 'admin.removed')
+  AND +a.kind IN ('booking.cancelled', 'admin.removed')
   AND json_extract(a.details, '$.list') = 'players'
   AND json_extract(a.details, '$.reason') IS NULL
   AND NOT EXISTS (
       SELECT 1 FROM bookings b
       WHERE b.slot_id = a.slot_id AND b.user_id = a.subject_user_id
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM activity_log cleared
+      WHERE cleared.slot_id = a.slot_id
+        AND cleared.subject_user_id = a.subject_user_id
+        AND cleared.id > a.id
+        AND cleared.kind = 'admin.removed'
+        AND json_extract(cleared.details, '$.reason') IS NOT NULL
   )
 GROUP BY a.slot_id, a.subject_user_id
 ORDER BY a.slot_id, last_id DESC

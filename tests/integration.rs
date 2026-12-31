@@ -4300,6 +4300,17 @@ async fn deleted_member_is_signed_out_and_name_is_free() {
     assert!(page.contains("The member is deleted."));
 }
 
+/// Returns the first cancellation row of a page, without the rest of the page.
+///
+/// A plain split would return every later card too, so a wrong name in the row
+/// could still match a roster further down.
+fn cancellation_row(html: &str) -> &str {
+    html.split("data-testid=\"cancellation-row\"")
+        .nth(1)
+        .and_then(|rest| rest.split_once("</li>"))
+        .map_or("", |(row, _)| row)
+}
+
 /// Builds an HTMX request that identifies the member, as the card does.
 fn htmx_post(uri: &str, user: &str) -> Request<Body> {
     static CLIENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
@@ -4352,13 +4363,14 @@ async fn a_cancellation_appears_in_the_public_list_on_the_card() {
         card.contains(">Cancellations <span>1 cancellation<"),
         "{card}"
     );
-    let row = card
-        .split("data-testid=\"cancellation-row\"")
-        .nth(1)
-        .unwrap_or_default();
+    let row = cancellation_row(&card);
     assert!(row.contains("Ben"), "{card}");
     assert!(!row.contains("removed by admin"), "{card}");
-    let year = chrono::Utc::now().format("%Y").to_string();
+    // The card renders Berlin time, which can already be in the next year.
+    let year = chrono::Utc::now()
+        .with_timezone(&chrono_tz::Europe::Berlin)
+        .format("%Y")
+        .to_string();
     assert!(row.contains(&year), "{card}");
 
     // Another member sees the same entry. The list is public, not personal.
@@ -4403,6 +4415,8 @@ async fn a_cancellation_appears_in_the_public_list_on_the_card() {
     )
     .await;
     assert!(page.contains(">Absagen <span>1 Absage<"), "{page}");
+    // The German timestamp reads "Do., 31.12.2026 · 13:00 Uhr".
+    assert!(cancellation_row(&page).contains(" Uhr<"), "{page}");
 
     // A new signup for the same game removes the entry again.
     let card = response_body_string(
@@ -4446,10 +4460,7 @@ async fn an_admin_removal_is_public_and_marked_on_the_card() {
         .unwrap(),
     )
     .await;
-    let row = page
-        .split("data-testid=\"cancellation-row\"")
-        .nth(1)
-        .unwrap_or_default();
+    let row = cancellation_row(&page);
     assert!(row.contains("Ben"), "{page}");
     assert!(row.contains("removed by admin"), "{page}");
 }

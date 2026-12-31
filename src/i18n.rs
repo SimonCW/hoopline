@@ -603,7 +603,7 @@ copybook! {
     down: "Down", "Nach unten";
     confirm_remove_waiter: "Remove this waitlist member?", "Dieses Mitglied von der Warteliste entfernen?";
     cancellations: "Cancellations", "Absagen";
-    cancellations_help: "Members who left the player list of this game. The list shows the name and the time. A cancellation can have many reasons.", "Mitglieder, die ihre Anmeldung für dieses Spiel zurückgezogen haben. Die Liste zeigt den Namen und die Uhrzeit. Eine Absage kann viele Gründe haben.";
+    cancellations_help: "Members who left the player list of this game. The list shows the name, the date and the time. A cancellation can have many reasons.", "Mitglieder, die nicht mehr auf der Spielerliste dieses Spiels stehen. Die Liste zeigt den Namen, das Datum und die Uhrzeit. Eine Absage kann viele Gründe haben.";
     removed_by_admin: "removed by admin", "vom Admin entfernt";
     waitlist_help: "First in line moves up automatically when a player cancels. Check your booking here. Promotion alerts depend on this device and may not arrive.", "Wird ein Platz frei, rückt die erste Person auf der Warteliste automatisch nach. Prüfe deine Anmeldung hier. Ob Benachrichtigungen ankommen, hängt von diesem Gerät ab.";
     admin_login: "Admin login", "Admin-Anmeldung";

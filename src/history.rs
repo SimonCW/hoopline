@@ -87,25 +87,35 @@ pub(crate) async fn attach_departures(
 /// Who left the player list of a game, newest first, one row per member.
 ///
 /// `json_each` expands the bound JSON array of game IDs, so one statement serves
-/// one game and a whole page. SQLite takes the bare columns of a `max()` group
-/// from the row that holds the maximum, so each member shows their last
+/// one game and a whole page. The unary `+` on `kind` keeps the planner on
+/// `activity_log_slot_time`, so the cost follows the number of games on the
+/// page and not the size of the log. SQLite takes the bare columns of a `max()`
+/// group from the row that holds the maximum, so each member shows their last
 /// departure. The README documents the same text. The test
 /// `documented_query_matches_the_shipped_query` compares them.
 const DEPARTURES_QUERY: &str = r"
 SELECT a.slot_id AS slot_id,
        u.name AS name,
        a.occurred_at AS occurred_at,
-       a.kind = 'admin.removed' AS by_admin,
+       a.actor_user_id IS NOT a.subject_user_id AS by_admin,
        max(a.id) AS last_id
 FROM activity_log a
 JOIN users u ON u.id = a.subject_user_id
 WHERE a.slot_id IN (SELECT value FROM json_each(?))
-  AND a.kind IN ('booking.cancelled', 'admin.removed')
+  AND +a.kind IN ('booking.cancelled', 'admin.removed')
   AND json_extract(a.details, '$.list') = 'players'
   AND json_extract(a.details, '$.reason') IS NULL
   AND NOT EXISTS (
       SELECT 1 FROM bookings b
       WHERE b.slot_id = a.slot_id AND b.user_id = a.subject_user_id
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM activity_log cleared
+      WHERE cleared.slot_id = a.slot_id
+        AND cleared.subject_user_id = a.subject_user_id
+        AND cleared.id > a.id
+        AND cleared.kind = 'admin.removed'
+        AND json_extract(cleared.details, '$.reason') IS NOT NULL
   )
 GROUP BY a.slot_id, a.subject_user_id
 ORDER BY a.slot_id, last_id DESC

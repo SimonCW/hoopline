@@ -1,5 +1,5 @@
 use chrono::Utc;
-use sqlx::SqlitePool;
+use sqlx::{Row, SqlitePool};
 use uuid::Uuid;
 
 use super::{DEPARTURES_QUERY, Departure, attach_departures, departures_for_slots};
@@ -301,4 +301,131 @@ async fn documented_query_matches_the_shipped_query() {
         .expect("README has no public-cancellations query");
     let documented = rest.split("```").next().unwrap();
     assert_eq!(documented.trim(), DEPARTURES_QUERY.trim());
+}
+
+#[tokio::test]
+async fn a_game_edit_clear_does_not_resurrect_an_undone_cancellation() {
+    let pool = fixture().await;
+    db::signup_for_slot(&pool, 1, player(1)).await.unwrap();
+    db::cancel_booking_for_slot(&pool, 1, player(1))
+        .await
+        .unwrap();
+    // Alex changed their mind and plays again, so the mark is gone.
+    db::signup_for_slot(&pool, 1, player(1)).await.unwrap();
+    assert_nobody(&departures(&pool, 1).await);
+    // The admin clears the roster. That is not a pull-out by Alex.
+    db::edit_game(
+        &pool,
+        ADMIN,
+        &GameEdit {
+            slot_id: 1,
+            revision: revision(&pool, 1).await,
+            datetime: "2099-07-03T18:00:00Z".parse().unwrap(),
+            venue: "Other court".into(),
+            map_url: None,
+            duration_minutes: None,
+            bookings: Some(BookingsChoice::Clear),
+        },
+    )
+    .await
+    .unwrap();
+    assert_nobody(&departures(&pool, 1).await);
+}
+
+#[tokio::test]
+async fn a_player_departure_stays_listed_after_a_later_waitlist_cancellation() {
+    let pool = fixture().await;
+    for member in [player(1), player(2)] {
+        db::signup_for_slot(&pool, 1, member).await.unwrap();
+    }
+    // Alex gives up a confirmed player place.
+    db::cancel_booking_for_slot(&pool, 1, player(1))
+        .await
+        .unwrap();
+    db::signup_for_slot(&pool, 1, player(3)).await.unwrap();
+    // The player list is full, so Alex can only wait, and then leaves the queue.
+    assert_eq!(
+        db::signup_for_slot(&pool, 1, player(1)).await.unwrap(),
+        db::SignupOutcome::AddedWaitlist
+    );
+    db::cancel_booking_for_slot(&pool, 1, player(1))
+        .await
+        .unwrap();
+    // The player place that Alex gave up still counts. Leaving the queue does not.
+    assert_eq!(departures(&pool, 1).await, [("Alex".to_owned(), false)]);
+}
+
+#[tokio::test]
+async fn the_last_departure_decides_the_admin_mark_and_the_time() {
+    let pool = fixture().await;
+    db::signup_for_slot(&pool, 1, player(1)).await.unwrap();
+    db::cancel_booking_for_slot(&pool, 1, player(1))
+        .await
+        .unwrap();
+    db::signup_for_slot(&pool, 1, player(1)).await.unwrap();
+    db::cancel_booking_checked(&pool, ADMIN, 1, player(1), Some(revision(&pool, 1).await))
+        .await
+        .unwrap();
+    let listed = &departures_for_slots(&pool, &[1]).await.unwrap()[&1];
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        (listed[0].name.as_str(), listed[0].by_admin),
+        ("Alex", true)
+    );
+    let removed: String = sqlx::query_scalar(
+        "SELECT occurred_at FROM activity_log WHERE kind = 'admin.removed' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        listed[0]
+            .occurred_at
+            .to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+        removed
+    );
+}
+
+#[tokio::test]
+async fn an_admin_who_removes_their_own_booking_is_not_marked_as_an_admin_removal() {
+    let pool = fixture().await;
+    db::signup_for_slot(&pool, 1, ADMIN.0).await.unwrap();
+    db::cancel_booking_checked(&pool, ADMIN, 1, ADMIN.0, Some(revision(&pool, 1).await))
+        .await
+        .unwrap();
+    // The admin removed nobody else. The mark follows the actor, not the kind.
+    assert_eq!(departures(&pool, 1).await, [("Admin".to_owned(), false)]);
+}
+
+#[tokio::test]
+async fn an_admin_removal_from_the_waitlist_is_not_listed() {
+    let pool = fixture().await;
+    for member in [player(1), player(2), player(3)] {
+        db::signup_for_slot(&pool, 1, member).await.unwrap();
+    }
+    // Chris waits. An admin removal from the queue takes no player place.
+    db::cancel_booking_checked(&pool, ADMIN, 1, player(3), Some(revision(&pool, 1).await))
+        .await
+        .unwrap();
+    assert_nobody(&departures(&pool, 1).await);
+}
+
+/// The log grows forever, so the query must search by game, not by kind.
+#[tokio::test]
+async fn the_query_searches_by_game_and_not_by_kind() {
+    let pool = fixture().await;
+    let rows = sqlx::query(&format!(
+        "EXPLAIN QUERY PLAN {}",
+        DEPARTURES_QUERY.replace('?', "'[1]'")
+    ))
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let plan = rows
+        .iter()
+        .map(|row| row.get::<String, _>("detail"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(plan.contains("activity_log_slot_time"), "{plan}");
+    assert!(!plan.contains("activity_log_kind_time"), "{plan}");
 }

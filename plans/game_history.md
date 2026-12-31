@@ -1,6 +1,8 @@
 # Public cancellations per game
 
-Status: plan, agreed with the owner. Nothing is implemented.
+Status: agreed with the owner and implemented in the same branch. Section 3
+records the shipped rules. Two rules changed during the review; see the notes
+marked "Review" below.
 
 Source request (admin): "Historie pro Spieltag (wer hat wann zugesagt, abgesagt,
 nachgerückt). Muss nicht für alle sichtbar sein. Würde auch reichen im
@@ -63,6 +65,10 @@ list by asking an admin to remove them.
   The admin cleared the roster. That is not a pull-out.
 - Members who hold **any booking for this game now**, on the player list or the
   waitlist. A mis-click plus a new sign-up must not mark a member.
+- A departure that a later **Edit this game** clear undid. Review: a member who
+  cancelled, signed up again, and then lost that booking to an admin roster
+  clear must not get the old mark back. A later player-list departure of their
+  own still counts.
 
 **Per member, one row:** the most recent departure. A cancel, re-signup, cancel
 sequence shows one entry with the latest time.
@@ -74,7 +80,9 @@ conclusion.
 
 **The "by admin" mark:** show a neutral mark when the actor is not the subject.
 It is attribution, not judgement, and it tells the reader that the member may
-have cancelled by message instead of in the app.
+have cancelled by message instead of in the app. Review: the mark follows the
+actor, not the activity kind, so an admin who removes their own booking is not
+marked as an admin removal.
 
 **Name:** join `users` on `subject_user_id` and use the current name. Fall back
 to the `subject_name` snapshot when the member was deleted. A renamed member
