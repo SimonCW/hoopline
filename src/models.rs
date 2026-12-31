@@ -2,6 +2,8 @@ use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use chrono_tz::{Europe::Berlin, Tz};
 use uuid::Uuid;
 
+pub use crate::history::Departure;
+
 #[derive(Clone, Debug)]
 pub struct Slot {
     pub id: i64,
@@ -19,6 +21,8 @@ pub struct Slot {
     pub duration_minutes: i64,
     pub players: Vec<RosterEntry>,
     pub waitlist: Vec<RosterEntry>,
+    /// Members who left the player list and have no booking for this game now.
+    pub departures: Vec<Departure>,
 }
 
 /// A member on the player list or the waitlist of a game.
@@ -245,6 +249,7 @@ mod tests {
                 user_id: player(2),
                 name: "Ben".into(),
             }],
+            departures: Vec::new(),
         }
     }
 

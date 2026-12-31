@@ -307,7 +307,7 @@ test('focus refresh discovers a booking made in another session', async ({ page,
   await expect(card.getByTestId('booking-status')).toHaveText(/^\d+ spots? left$/);
 });
 
-test('member forms and expanded rosters pass automated accessibility checks', async ({ page }) => {
+test('member forms, rosters and cancellations pass automated accessibility checks', async ({ page }) => {
   await page.goto('/');
   await page.locator('#new-member > summary').click();
   await page.getByRole('combobox', { name: 'Your name' }).fill('Jmli');
@@ -327,6 +327,15 @@ test('member forms and expanded rosters pass automated accessibility checks', as
   page.once('dialog', dialog => dialog.accept());
   await card.getByRole('button', { name: 'Cancel booking' }).click();
   await expect(card.getByTestId('booking-status')).toHaveText(/^\d+ spots? left$/);
+  // The cancellation is new public content. Check it expanded, with its name,
+  // its time, and the roster that is still open above it.
+  const cancellations = card.locator('.cancellations');
+  await cancellations.locator('summary').click();
+  await expect(cancellations.getByTestId('cancellation-row')).toHaveCount(1);
+  const cancelledResults = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+    .analyze();
+  expect(cancelledResults.violations).toEqual([]);
 });
 
 test('a focus refresh during an older response is not lost', async ({ page, baseURL }) => {

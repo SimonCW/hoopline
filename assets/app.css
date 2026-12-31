@@ -115,9 +115,9 @@ input[type="checkbox"] { width: auto; min-height: auto; }
 .slot-actions { display: flex; align-items: center; gap: .75rem; }
 .slot-actions form, .slot-actions > a { width: 100%; }
 .slot-actions .btn { width: 100%; }
-.roster { margin-top: 1rem; border-top: 1px solid #e1e8e3; }
-.roster summary { padding: .8rem 0 0; }
-.roster summary span { display: block; color: var(--muted); font-size: .8rem; font-weight: 400; }
+.roster, .cancellations { margin-top: 1rem; border-top: 1px solid #e1e8e3; }
+:is(.roster, .cancellations) summary { padding: .8rem 0 0; }
+:is(.roster, .cancellations) summary span { display: block; color: var(--muted); font-size: .8rem; font-weight: 400; }
 .roster-columns { display: grid; gap: 1.25rem; padding-top: 1rem; }
 .roster-list { margin: 0; padding-left: 1.6rem; }
 .roster-list li { padding: .5rem .25rem; border-bottom: 1px solid #e5ebe7; overflow-wrap: anywhere; }
@@ -132,7 +132,11 @@ input[type="checkbox"] { width: auto; min-height: auto; }
 .btn-danger-text { min-width: 44px; border-color: transparent; background: transparent; color: #a3271d; font-weight: 600; text-decoration: underline; text-underline-offset: .2em; }
 .btn-danger-text:hover { background: #fff0ef; }
 .muted { color: var(--muted); font-size: .85rem; }
-.roster .muted { margin-top: .5rem; }
+:is(.roster, .cancellations) .muted { margin-top: .5rem; }
+/* Cancellations use the roster layout. The list is unordered: rank has no meaning. */
+.cancellation-body { padding-top: 1rem; }
+.cancellation-list { list-style: none; padding-left: 0; }
+.cancellation-time { color: var(--muted); font-size: .85rem; text-align: right; }
 .admin-tools { border-top: 1px solid #e1e8e3; }
 .mode-switch { display: flex; gap: .5rem; flex-wrap: wrap; margin: .75rem 0; }
 .mode-switch [aria-current="page"] { border-color: #593a91; background: #eee7fa; color: #40206f; }
@@ -234,7 +238,7 @@ body { min-height: 100vh; }
 :root[data-theme="dark"] .capacity-bar { background: #3a4d50; }
 :root[data-theme="dark"] .admin-bar { background: #3a2f55; color: #e4d8ff; }
 :root[data-theme="dark"] .admin-bar .admin-mode-label { color: #e4d8ff; }
-:root[data-theme="dark"] :is(.roster, .admin-tools, .roster-list li) { border-color: #485c5c; }
+:root[data-theme="dark"] :is(.roster, .cancellations, .admin-tools, .roster-list li) { border-color: #485c5c; }
 :root[data-theme="dark"] :focus-visible { outline-color: #a9e6d1; }
 :root[data-theme="dark"] .skip-link:focus { background: #243338; color: #f2f7f4; }
 :root[data-theme="alba"] :is(:focus-visible, [tabindex="-1"]:focus) { outline: 3px solid #fff; outline-offset: 3px; box-shadow: 0 0 0 7px #10243c; }
